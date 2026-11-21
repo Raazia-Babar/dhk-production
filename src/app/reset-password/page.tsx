@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useState, Suspense } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,7 +9,8 @@ import { AlertCircle, Loader2, KeyRound, Eye, EyeOff } from "lucide-react";
 import { resetPasswordAction } from "@/server/actions/auth";
 import { useSearchParams } from "next/navigation";
 
-export default function ResetPasswordPage() {
+// 1. Inner Component jo searchParams use karega
+function ResetPasswordForm() {
   const searchParams = useSearchParams();
   const token = searchParams.get("token");
   
@@ -66,5 +67,18 @@ export default function ResetPasswordPage() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+// 2. Main Page jo Suspense se wrap karega
+export default function ResetPasswordPage() {
+  return (
+    <Suspense fallback={
+      <div className="bg-studio-black min-h-screen flex items-center justify-center p-4">
+        <Loader2 className="h-8 w-8 animate-spin text-studio-gold" />
+      </div>
+    }>
+      <ResetPasswordForm />
+    </Suspense>
   );
 }
