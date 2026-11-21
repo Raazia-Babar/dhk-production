@@ -1,26 +1,62 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  
+  --color-studio-black: #0B0B0F;
+  --color-studio-dark: #15151C;
+  --color-studio-panel: #1C1C25;
+  --color-studio-gold: #D4AF37;
+  --color-studio-goldHover: #E6C158;
+
+  --font-heading: var(--font-montserrat), sans-serif;
+  --font-body: var(--font-inter), sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+:root {
+  --background: #0B0B0F;
+  --foreground: #FAFAFA;
+  --card: #15151C;
+  --card-foreground: #FAFAFA;
+  --border: #2A2A35;
+  --input: #2A2A35;
+  --ring: #D4AF37;
+  --primary: #D4AF37;
+  --primary-foreground: #0B0B0F;
+  --secondary: #1C1C25;
+  --secondary-foreground: #FAFAFA;
+  --muted: #1C1C25;
+  --muted-foreground: #9A9AAB;
+}
+
+@layer base {
+  * { @apply border-border; }
+  body {
+    @apply bg-background text-foreground font-body antialiased;
+  }
+  h1, h2, h3, h4, h5, h6 {
+    @apply font-heading tracking-tight;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@keyframes slowZoom {
+  0%, 100% { transform: scale(1.1); }
+  50% { transform: scale(1.2); }
+}
+
+/* Smooth scrolling */
+html {
+  scroll-behavior: smooth;
 }
