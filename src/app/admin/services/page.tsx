@@ -32,6 +32,8 @@ export default function AdminServicesPage() {
       if (result.success) {
         setShowForm(false);
         await loadServices();
+      } else {
+        window.alert(result.error || "Unable to create service.");
       }
     });
   };
@@ -39,7 +41,8 @@ export default function AdminServicesPage() {
   const handleDelete = (id: string) => {
     if (!confirm("Delete this service? This cannot be undone.")) return;
     startTransition(async () => {
-      await deleteServiceAction(id);
+      const result = await deleteServiceAction(id);
+      if (!result.success) { window.alert(result.error || "Unable to delete service."); return; }
       await loadServices();
     });
   };
@@ -74,7 +77,7 @@ export default function AdminServicesPage() {
                       </div>
                       <div className="space-y-2">
                         <Label>Price (USD per hour)</Label>
-                        <Input name="price" type="number" required placeholder="100" className="bg-studio-black" />
+                        <Input name="price" type="number" min="0.01" step="0.01" required placeholder="100" className="bg-studio-black" />
                       </div>
                     </div>
                     <div className="space-y-2">

@@ -1,180 +1,413 @@
+
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
-import { DashboardLayout } from "@/components/shared/dashboard-layout";
-import { Card, CardContent } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { getBookingsAction, updateBookingStatusAction } from "@/server/actions/admin";
-import { Loader2, CheckCircle2, XCircle } from "lucide-react";
-import { motion } from "framer-motion";
+import {
+  useEffect,
+  useState,
+} from "react";
+
+import {
+  DashboardLayout,
+} from "@/components/shared/dashboard-layout";
+
+import {
+  Button,
+} from "@/components/ui/button";
+
+import {
+  Input,
+} from "@/components/ui/input";
+
+import BookingDetailsCard from
+  "@/components/shared/booking-details-card";
+
+import {
+  getBookingsAction,
+  updateBookingStatusAction,
+} from "@/server/actions/admin";
+import RefundReconciliationButton from
+  "@/components/admin/refund-reconciliation-button";
+import {
+  Loader2,
+  Search,
+  RefreshCw,
+  CheckCircle2,
+  XCircle,
+} from "lucide-react";
+
+type BookingRow = Awaited<
+  ReturnType<typeof getBookingsAction>
+>[number];
+
+type Filter =
+  | "all"
+  | "pending"
+  | "confirmed"
+  | "completed"
+  | "cancelled";
 
 export default function AdminBookingsPage() {
-  const [bookings, setBookings] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [isPending, startTransition] = useTransition();
+  const [rows, setRows] =
+    useState<BookingRow[]>([]);
 
-  const loadBookings = async () => {
-    const data = await getBookingsAction();
-    setBookings(data);
-    setLoading(false);
-  };
+  const [loading, setLoading] =
+    useState(true);
+
+  const [search, setSearch] =
+    useState("");
+
+  const [filter, setFilter] =
+    useState<Filter>("all");
+
+  const [updating, setUpdating] =
+    useState<string | null>(null);
+
+  const [error, setError] =
+    useState("");
+
+  const [message, setMessage] =
+    useState("");
+
+  async function loadBookings() {
+    setLoading(true);
+    setError("");
+
+    try {
+      const result = await getBookingsAction();
+
+      setRows(result);
+    } catch {
+      setRows([]);
+
+      setError(
+        "Unable to load bookings."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
-    loadBookings();
+    void loadBookings();
   }, []);
 
-  const handleStatusUpdate = (bookingId: string, newStatus: any) => {
-    startTransition(async () => {
-      await updateBookingStatusAction(bookingId, newStatus);
-      await loadBookings();
-    });
-  };
+  async function updateStatus(
+    id: string,
+    status: "completed" | "cancelled"
+  ) {
+    if (updating) return;
 
-  const getStatusBadge = (status: string) => {
-    const styles: any = {
-      confirmed: "bg-green-500/10 text-green-500 border border-green-500/20",
-      pending: "bg-yellow-500/10 text-yellow-500 border border-yellow-500/20",
-      cancelled: "bg-red-500/10 text-red-500 border border-red-500/20",
-      completed: "bg-blue-500/10 text-blue-500 border border-blue-500/20",
-    };
-    return (
-      <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-full ${styles[status]}`}>
-        {status}
-      </span>
-    );
-  };
+    const confirmation =
+      status === "cancelled"
+        ? "Cancel this booking? A verified deposit may be refunded according to the cancellation policy."
+        : "Mark this session as completed?";
+
+    if (!window.confirm(confirmation)) {
+      return;
+    }
+
+    setUpdating(id);
+    setError("");
+    setMessage("");
+
+    try {
+      const result =
+        await updateBookingStatusAction(
+          id,
+          status
+        );
+
+      if (!result.success) {
+        setError(
+          result.error ||
+          "Unable to update booking."
+        );
+
+        return;
+      }
+
+      setMessage(
+        "message" in result
+          ? result.message ?? "Booking updated successfully."
+          : "Booking updated successfully."
+      );
+
+      await loadBookings();
+    } catch {
+      setError(
+        "Unable to update booking. Refresh before retrying."
+      );
+    } finally {
+      setUpdating(null);
+    }
+  }
+
+  const query = search.trim().toLowerCase();
+
+  const filteredRows = rows.filter(
+    ({ booking, customer, service, engineer }) => {
+      const matchesStatus =
+        filter === "all" ||
+        booking.status === filter;
+
+      const searchable = [
+        booking.referenceCode,
+
+        customer.firstName,
+
+        customer.lastName,
+
+        customer.email,
+
+        service.title,
+
+        engineer?.firstName,
+
+        engineer?.lastName,
+
+        booking.ownEngineerName,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+
+      return (
+        matchesStatus &&
+        searchable.includes(query)
+      );
+    }
+  );
+
+  const filters: {
+    value: Filter;
+    label: string;
+  }[] = [
+      { value: "all", label: "All" },
+      { value: "pending", label: "Pending" },
+      { value: "confirmed", label: "Confirmed" },
+      { value: "completed", label: "Completed" },
+      { value: "cancelled", label: "Cancelled" },
+    ];
 
   return (
     <DashboardLayout role="admin">
+
       <div className="space-y-6">
-        <div>
-          <h1 className="font-heading text-2xl md:text-3xl font-bold text-white">All Bookings</h1>
-          <p className="text-muted-foreground mt-1 text-sm">Manage all customer bookings.</p>
+
+        <div className="flex flex-wrap justify-between items-center gap-4">
+
+          <div>
+
+            <h1 className="font-heading text-2xl md:text-3xl font-bold text-white">
+              All Bookings
+            </h1>
+
+            <p className="text-sm text-muted-foreground mt-1">
+              Manage studio sessions, engineers and payments.
+            </p>
+
+          </div>
+
+          <Button
+            variant="outline"
+            disabled={loading || !!updating}
+            onClick={loadBookings}
+          >
+
+            <RefreshCw className="w-4 h-4 mr-2" />
+
+            Refresh
+
+          </Button>
+
         </div>
 
-        {loading ? (
-          <div className="flex justify-center py-20"><Loader2 className="animate-spin text-studio-gold" size={32} /></div>
-        ) : (
-          <>
-            {/* Desktop Table View */}
-            <Card className="bg-studio-dark border-border hidden md:block">
-              <CardContent className="p-0 overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="border-b border-border text-muted-foreground bg-studio-black/50">
-                    <tr>
-                      <th className="text-left p-4 font-medium">Reference</th>
-                      <th className="text-left p-4 font-medium">Customer</th>
-                      <th className="text-left p-4 font-medium">Service</th>
-                      <th className="text-left p-4 font-medium">Date & Time</th>
-                      <th className="text-left p-4 font-medium">Total</th>
-                      <th className="text-left p-4 font-medium">Status</th>
-                      <th className="text-left p-4 font-medium">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {bookings.map(({ booking, customer, service }, i) => (
-                      <motion.tr 
-                        initial={{ opacity: 0, y: 10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ delay: i * 0.05 }}
-                        key={booking.id} 
-                        className="border-b border-border last:border-0 hover:bg-studio-black/30 transition-colors"
-                      >
-                        <td className="p-4 font-mono text-studio-gold text-xs">{booking.referenceCode}</td>
-                        <td className="p-4">
-                          <div className="text-white">{customer.firstName} {customer.lastName}</div>
-                          <div className="text-xs text-muted-foreground">{customer.email}</div>
-                        </td>
-                        <td className="p-4 text-white">{service.title}</td>
-                        <td className="p-4 text-gray-300">
-                          {new Date(booking.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
-                          <div className="text-xs text-muted-foreground">{booking.timeSlot}</div>
-                        </td>
-                        <td className="p-4 text-white font-medium">
-                          ${(booking.totalPrice / 100).toFixed(2)}
-                          {booking.depositPaid > 0 && (
-                            <div className="text-xs text-green-500">Dep: ${(booking.depositPaid / 100).toFixed(2)}</div>
-                          )}
-                        </td>
-                        <td className="p-4">{getStatusBadge(booking.status)}</td>
-                        <td className="p-4">
-                          <div className="flex gap-2">
-                            {booking.status === "pending" && (
-                              <Button size="sm" variant="outline" onClick={() => handleStatusUpdate(booking.id, "confirmed")} disabled={isPending}>
-                                <CheckCircle2 size={14} className="text-green-500" />
-                              </Button>
-                            )}
-                            {booking.status === "confirmed" && (
-                              <Button size="sm" variant="outline" onClick={() => handleStatusUpdate(booking.id, "completed")} disabled={isPending}>
-                                Complete
-                              </Button>
-                            )}
-                            {booking.status !== "cancelled" && (
-                              <Button size="sm" variant="outline" onClick={() => handleStatusUpdate(booking.id, "cancelled")} disabled={isPending}>
-                                <XCircle size={14} className="text-red-500" />
-                              </Button>
-                            )}
-                          </div>
-                        </td>
-                      </motion.tr>
-                    ))}
-                    {bookings.length === 0 && (
-                      <tr><td colSpan={7} className="p-8 text-center text-muted-foreground">No bookings yet.</td></tr>
-                    )}
-                  </tbody>
-                </table>
-              </CardContent>
-            </Card>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
 
-            {/* Mobile Card View */}
-            <div className="grid gap-4 md:hidden">
-              {bookings.map(({ booking, customer, service }, i) => (
-                <motion.div
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: i * 0.05 }}
-                  key={booking.id}
-                >
-                  <Card className="bg-studio-dark border-border">
-                    <CardContent className="p-4">
-                      <div className="flex justify-between items-start mb-3">
-                        <span className="font-mono text-studio-gold text-xs">{booking.referenceCode}</span>
-                        {getStatusBadge(booking.status)}
-                      </div>
-                      <div className="text-white font-medium">{service.title}</div>
-                      <div className="text-sm text-muted-foreground mb-3">{customer.firstName} {customer.lastName} • {booking.timeSlot}</div>
-                      
-                      <div className="flex justify-between items-end mt-4 pt-3 border-t border-border">
-                        <div>
-                          <div className="text-xs text-muted-foreground">Total</div>
-                          <div className="text-white font-medium">${(booking.totalPrice / 100).toFixed(2)}</div>
-                        </div>
-                        <div className="flex gap-2">
-                          {booking.status === "pending" && (
-                            <Button size="sm" variant="outline" onClick={() => handleStatusUpdate(booking.id, "confirmed")} disabled={isPending}>
-                              <CheckCircle2 size={14} className="text-green-500" />
-                            </Button>
-                          )}
-                          {booking.status === "confirmed" && (
-                            <Button size="sm" variant="outline" onClick={() => handleStatusUpdate(booking.id, "completed")} disabled={isPending}>
-                              Complete
-                            </Button>
-                          )}
-                          {booking.status !== "cancelled" && (
-                            <Button size="sm" variant="outline" onClick={() => handleStatusUpdate(booking.id, "cancelled")} disabled={isPending}>
-                              <XCircle size={14} className="text-red-500" />
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                </motion.div>
-              ))}
+          {[
+            {
+              label: "Total Bookings",
+              count: rows.length,
+            },
+            {
+              label: "Pending",
+              count: rows.filter(
+                (row) =>
+                  row.booking.status === "pending"
+              ).length,
+            },
+            {
+              label: "Confirmed",
+              count: rows.filter(
+                (row) =>
+                  row.booking.status === "confirmed"
+              ).length,
+            },
+            {
+              label: "Completed",
+              count: rows.filter(
+                (row) =>
+                  row.booking.status === "completed"
+              ).length,
+            },
+          ].map((stat) => (
+            <div
+              key={stat.label}
+              className="rounded-xl border border-border bg-studio-dark p-4"
+            >
+
+              <p className="text-xs text-muted-foreground">
+                {stat.label}
+              </p>
+
+              <p className="text-2xl font-bold text-studio-gold mt-2">
+                {stat.count}
+              </p>
+
             </div>
-          </>
+          ))}
+
+        </div>
+
+        <div className="relative">
+
+          <Search className="absolute left-3 top-3 w-4 h-4 text-muted-foreground" />
+
+          <Input
+            value={search}
+            onChange={(event) =>
+              setSearch(event.target.value)
+            }
+            placeholder="Search reference, customer, service or engineer..."
+            className="pl-10 bg-studio-dark"
+          />
+
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+
+          {filters.map((item) => (
+            <Button
+              key={item.value}
+              size="sm"
+              variant={
+                filter === item.value
+                  ? "default"
+                  : "outline"
+              }
+              onClick={() =>
+                setFilter(item.value)
+              }
+            >
+              {item.label}
+            </Button>
+          ))}
+
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="rounded-lg border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400"
+          >
+            {error}
+          </div>
         )}
+
+        {message && (
+          <div
+            role="status"
+            className="rounded-lg border border-green-500/20 bg-green-500/10 p-4 text-sm text-green-400"
+          >
+            {message}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="flex justify-center py-20">
+
+            <Loader2 className="w-8 h-8 animate-spin text-studio-gold" />
+
+          </div>
+        ) : filteredRows.length === 0 ? (
+          <div className="rounded-xl border border-border bg-studio-dark p-10 text-center text-muted-foreground">
+            No matching bookings found.
+          </div>
+        ) : (
+          <div className="grid xl:grid-cols-2 gap-5">
+
+            {filteredRows.map((row) => (
+              <BookingDetailsCard
+                key={row.booking.id}
+                booking={row.booking}
+                customer={row.customer}
+                service={row.service}
+                engineer={row.engineer}
+                showPayment
+                actions={
+                  row.booking.status === "pending" ? (
+                    <p className="text-xs text-yellow-400">
+                      Awaiting verified Stripe payment.
+                      Manual confirmation is disabled.
+                    </p>
+                  ) : row.booking.status === "confirmed" ? (
+                    <div className="flex flex-wrap gap-2">
+
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!!updating}
+                        onClick={() =>
+                          updateStatus(
+                            row.booking.id,
+                            "completed"
+                          )
+                        }
+                      >
+
+                        {updating === row.booking.id ? (
+                          <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4 mr-2 text-green-400" />
+                        )}
+
+                        Complete Session
+
+                      </Button>
+
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!!updating}
+                        className="text-red-400 border-red-500/30"
+                        onClick={() =>
+                          updateStatus(
+                            row.booking.id,
+                            "cancelled"
+                          )
+                        }
+                      >
+
+                        <XCircle className="w-4 h-4 mr-2" />
+
+                        Cancel Booking
+
+                      </Button>
+                      <RefundReconciliationButton
+                        bookingId={row.booking.id}
+                        onReconciled={loadBookings}
+                      />
+                    </div>
+                  ) : undefined
+                }
+              />
+            ))}
+
+          </div>
+        )}
+
       </div>
+
     </DashboardLayout>
   );
 }

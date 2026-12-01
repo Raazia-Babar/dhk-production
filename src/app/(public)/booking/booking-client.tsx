@@ -1,434 +1,1818 @@
+
 "use client";
 
-import { useState, useEffect, useTransition } from "react";
+import { useState, useEffect } from "react";
+
 import { ProgressBar } from "@/components/booking/progress-bar";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Check, Calendar as CalendarIcon, Clock, CreditCard, Loader2, Tag, X } from "lucide-react";
+
+import {
+  Check,
+  Clock,
+  CalendarDays,
+  CreditCard,
+  Loader2,
+  ChevronLeft,
+  ChevronRight,
+  Tag,
+  X,
+} from "lucide-react";
+
 import { cn } from "@/lib/utils";
-import { createBookingAction } from "@/server/actions/booking";
-import { validatePromoAction } from "@/server/actions/promo"; // 👈 NEW
+
 import { motion, AnimatePresence } from "framer-motion";
 
-const STEPS = ["Service", "Date & Time", "Add-ons", "Payment"];
-const timeSlots = ["9:00 AM", "10:00 AM", "11:00 AM", "12:00 PM", "1:00 PM", "2:00 PM", "3:00 PM", "4:00 PM", "5:00 PM", "6:00 PM", "7:00 PM", "8:00 PM"];
+import {
+  validatePromoAction,
+} from "@/server/actions/promo";
 
-type Service = { id: string; title: string; price: number; imageUrl: string | null };
-type AddOn = { id: string; title: string; price: number };
+import {
+  getBookingAvailabilityAction,
+} from "@/server/actions/availability";
 
-export default function BookingClient({ dbServices, dbAddOns }: { dbServices: Service[], dbAddOns: AddOn[] }) {
-  const [currentStep, setCurrentStep] = useState(1);
-  const [isPending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
+import {
+  createBookingAction,
+} from "@/server/actions/booking";
 
-  const [selectedService, setSelectedService] = useState<string | null>(null);
-  const [selectedDate, setSelectedDate] = useState<number | null>(null);
-  const [selectedTime, setSelectedTime] = useState<string | null>(null);
-  const [selectedAddOns, setSelectedAddOns] = useState<string[]>([]);
+import {
+  getAvailableBookingServices,
+  getBookingHourlyRate,
+} from "@/lib/booking-services";
 
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
-  const [email, setEmail] = useState("");
-  const [phone, setPhone] = useState("");
+import {
+  createBookingSchema,
+} from "@/lib/validators";
 
-  // Promo code state
-  const [promoCode, setPromoCode] = useState("");
-  const [appliedPromo, setAppliedPromo] = useState<{ code: string; discount: number } | null>(null);
-  const [promoError, setPromoError] = useState("");
-  const [isCheckingPromo, setIsCheckingPromo] = useState(false);
+import EngineerSelection, {
+  type Engineer,
+  type EngineerService,
+  type EngineerPreference,
+} from "@/components/booking/engineer-selection";
 
-  const [calendarData, setCalendarData] = useState<{ days: (number | null)[], monthName: string, rawDate: Date | null }>({ days: [], monthName: "", rawDate: null });
+// ─── CONFIGURATION ─────────────────────────────
+
+const STEPS = [
+  "Engineer",
+  "Service",
+  "Duration",
+  "Date & Time",
+  "Add-ons",
+  "Payment",
+];
+
+const DURATIONS = [2, 3, 4, 5, 6, 8];
+
+// Keep false until Stripe test-mode configuration
+// and payment reconciliation are verified.
+
+const CHECKOUT_ENABLED =
+  process.env.NEXT_PUBLIC_BOOKING_CHECKOUT_ENABLED ===
+  "true";
+
+// ─── TYPES ─────────────────────────────────────
+
+type Service = {
+  id: string;
+  title: string;
+  price: number;
+  imageUrl: string | null;
+  description?: string | null;
+};
+
+type AddOn = {
+  id: string;
+  title: string;
+  price: number;
+};
+
+type BookingClientProps = {
+  dbServices: Service[];
+  dbAddOns: AddOn[];
+  dbEngineers: Engineer[];
+  dbEngineerServices: EngineerService[];
+};
+
+type AvailableSlot = {
+  time: string;
+  endTime: string;
+  available: boolean;
+  availableEngineerIds: string[];
+};
+
+type AppliedPromo = {
+  code: string;
+  discount: number;
+};
+
+// ─── HELPERS ───────────────────────────────────
+
+const formatPrice = (cents: number) =>
+  `$${(cents / 100).toFixed(2)}`;
+
+const selectionClass = (selected: boolean) =>
+  cn(
+    "relative w-full rounded-xl border p-5",
+    "text-left transition-all duration-200",
+    selected
+      ? "border-studio-gold bg-studio-gold/10"
+      : "border-white/10 bg-white/5 hover:border-studio-gold/60"
+  );
+
+// ─── MAIN COMPONENT ────────────────────────────
+
+export default function BookingClient({
+  dbServices,
+  dbAddOns,
+  dbEngineers,
+  dbEngineerServices,
+}: BookingClientProps) {
+  // Navigation
+
+  const [currentStep, setCurrentStep] =
+    useState(1);
+
+  // Engineer
+
+  const [
+    engineerPreference,
+    setEngineerPreference,
+  ] = useState<EngineerPreference | null>(null);
+
+  const [
+    selectedEngineer,
+    setSelectedEngineer,
+  ] = useState<string | null>(null);
+
+  // Service
+
+  const [
+    selectedService,
+    setSelectedService,
+  ] = useState<string | null>(null);
+
+  // Duration
+
+  const [
+    durationMinutes,
+    setDurationMinutes,
+  ] = useState(120);
+
+  // Date and time
+
+  const [
+    selectedDate,
+    setSelectedDate,
+  ] = useState("");
+
+  const [
+    selectedTime,
+    setSelectedTime,
+  ] = useState<string | null>(null);
+
+  const [slots, setSlots] =
+    useState<AvailableSlot[]>([]);
+
+  const [
+    isLoadingSlots,
+    setIsLoadingSlots,
+  ] = useState(false);
+
+  const [
+    availabilityError,
+    setAvailabilityError,
+  ] = useState("");
+
+  const [
+    availabilityKey,
+    setAvailabilityKey,
+  ] = useState("");
+
+  const [
+    refreshAvailability,
+    setRefreshAvailability,
+  ] = useState(0);
+
+  // Add-ons
+
+  const [
+    selectedAddOns,
+    setSelectedAddOns,
+  ] = useState<string[]>([]);
+
+  // Customer details
+
+  const [firstName, setFirstName] =
+    useState("");
+
+  const [lastName, setLastName] =
+    useState("");
+
+  const [email, setEmail] =
+    useState("");
+
+  const [phone, setPhone] =
+    useState("");
+
+  const [guestCount, setGuestCount] =
+    useState(1);
+
+  const [
+    ownEngineerName,
+    setOwnEngineerName,
+  ] = useState("");
+
+  const [notes, setNotes] =
+    useState("");
+
+  // Promo
+
+  const [promoCode, setPromoCode] =
+    useState("");
+
+  const [appliedPromo, setAppliedPromo] =
+    useState<AppliedPromo | null>(null);
+
+  const [promoError, setPromoError] =
+    useState("");
+
+  const [
+    isCheckingPromo,
+    setIsCheckingPromo,
+  ] = useState(false);
+
+  // Checkout
+
+  const [isSubmitting, setIsSubmitting] =
+    useState(false);
+
+  const [error, setError] =
+    useState("");
+
+  // ─── SERVICE FILTERING ───────────────────────
+
+  const availableServices =
+    getAvailableBookingServices(
+      dbServices,
+      dbEngineers,
+      dbEngineerServices,
+      engineerPreference,
+      selectedEngineer
+    );
+
+  const service = availableServices.find(
+    (item) => item.id === selectedService
+  );
+
+  const engineer = dbEngineers.find(
+    (item) => item.id === selectedEngineer
+  );
+
+  const getHourlyRate = (
+    selected: Service
+  ) =>
+    getBookingHourlyRate(
+      selected,
+      dbEngineerServices,
+      engineerPreference,
+      selectedEngineer
+    ) ?? 0;
+
+  // ─── PRICING ─────────────────────────────────
+
+  const hourlyRate = service
+    ? getHourlyRate(service)
+    : 0;
+
+  const sessionPrice = Math.round(
+    (hourlyRate * durationMinutes) / 60
+  );
+
+  const addOnsPrice =
+    selectedAddOns.reduce(
+      (total, id) =>
+        total +
+        (
+          dbAddOns.find(
+            (item) => item.id === id
+          )?.price ?? 0
+        ),
+      0
+    );
+
+  const subtotal =
+    sessionPrice + addOnsPrice;
+
+  const discountAmount = appliedPromo
+    ? Math.round(
+        subtotal *
+          (appliedPromo.discount / 100)
+      )
+    : 0;
+
+  const totalPrice = Math.max(
+    0,
+    subtotal - discountAmount
+  );
+
+  const deposit = Math.round(
+    totalPrice * 0.5
+  );
+
+  const balance = totalPrice - deposit;
+
+  // ─── AVAILABILITY REQUEST KEY ────────────────
+
+  const requestKey = JSON.stringify([
+    selectedService,
+    engineerPreference,
+    selectedEngineer,
+    durationMinutes,
+    selectedDate,
+    refreshAvailability,
+  ]);
+
+  const hasCurrentAvailability =
+    availabilityKey === requestKey;
+
+  const visibleSlots =
+    hasCurrentAvailability ? slots : [];
+
+  const selectedSlot =
+    visibleSlots.find(
+      (slot) =>
+        slot.time === selectedTime &&
+        slot.available
+    );
+
+  // ─── LOAD REAL AVAILABILITY ──────────────────
 
   useEffect(() => {
-    const today = new Date();
-    const year = today.getFullYear();
-    const month = today.getMonth();
-    const firstDay = new Date(year, month, 1).getDay();
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const days = [];
-    for (let i = 0; i < firstDay; i++) days.push(null);
-    for (let i = 1; i <= daysInMonth; i++) days.push(i);
-
-    setCalendarData({
-      days,
-      monthName: today.toLocaleString('default', { month: 'long', year: 'numeric' }),
-      rawDate: today,
-    });
-  }, []);
-
-  const service = dbServices.find(s => s.id === selectedService);
-  const basePrice = service?.price || 0;
-  const addOnsPrice = selectedAddOns.reduce((total, id) => total + (dbAddOns.find(a => a.id === id)?.price || 0), 0);
-
-  // Calculate discount
-  const discountAmount = appliedPromo ? ((basePrice + addOnsPrice) * (appliedPromo.discount / 100)) : 0;
-  const discountedSubtotal = (basePrice + addOnsPrice - discountAmount) / 100;
-
-  // Deposit calculation based on discounted total
-  const deposit = Math.round(discountedSubtotal * 0.5);
-  const balance = discountedSubtotal - deposit;
-
-  const toggleAddOn = (id: string) => {
-    setSelectedAddOns(prev => prev.includes(id) ? prev.filter(a => a !== id) : [...prev, id]);
-  };
-
-  const handleNext = () => { if (currentStep < 4) setCurrentStep(prev => prev + 1); };
-  const handleBack = () => { if (currentStep > 1) setCurrentStep(prev => prev - 1); };
-
-  const handleApplyPromo = async () => {
-    if (!promoCode) return;
-    setIsCheckingPromo(true);
-    setPromoError("");
-    const res = await validatePromoAction(promoCode);
-    if (res.success && res.discount) {
-      setAppliedPromo({ code: promoCode, discount: res.discount });
-      setPromoCode(""); // clear input after success
-    } else {
-      setPromoError(res.error || "Invalid code");
+    if (
+      !selectedDate ||
+      !selectedService ||
+      !engineerPreference
+    ) {
+      return;
     }
-    setIsCheckingPromo(false);
-  };
 
-  const removePromo = () => {
-    setAppliedPromo(null);
-    setPromoCode("");
-  };
+    let cancelled = false;
 
-  const handleSubmit = () => {
-    setError(null);
-    if (!selectedService || !selectedDate || !selectedTime) return;
-
-    const bookingDate = new Date(calendarData.rawDate!.getFullYear(), calendarData.rawDate!.getMonth(), selectedDate);
-
-    startTransition(async () => {
-      const result = await createBookingAction({
-        serviceId: selectedService,
-        date: bookingDate.toISOString(),
-        timeSlot: selectedTime,
-        firstName,
-        lastName,
-        email,
-        phone,
-        addOnIds: selectedAddOns,
-        promoCode: appliedPromo?.code // Pass promo code to backend
-      });
-
-      if (result.success && result.checkoutUrl) {
-        window.location.href = result.checkoutUrl;
-      } else {
-        setError(result.error || "Something went wrong.");
+    async function loadAvailability() {
+      if (
+        !selectedService ||
+        !engineerPreference
+      ) {
+        return;
       }
-    });
-  };
 
-  if (!calendarData.monthName) {
-    return <div className="min-h-screen bg-studio-black flex items-center justify-center text-white"><Loader2 className="animate-spin" /></div>;
+      setIsLoadingSlots(true);
+      setAvailabilityError("");
+      setSelectedTime(null);
+      setSlots([]);
+
+      try {
+        const result =
+          await getBookingAvailabilityAction({
+            serviceId: selectedService,
+
+            engineerPreference,
+
+            engineerId:
+              selectedEngineer ?? null,
+
+            durationMinutes,
+
+            date: selectedDate,
+          });
+
+        if (cancelled) return;
+
+        if (!result.success) {
+          setAvailabilityError(
+            result.error ||
+              "Unable to load availability."
+          );
+
+          setSlots([]);
+        } else {
+          setSlots(result.slots);
+        }
+
+        setAvailabilityKey(requestKey);
+      } catch {
+        if (cancelled) return;
+
+        setAvailabilityError(
+          "Unable to load time slots. Please try again."
+        );
+
+        setAvailabilityKey(requestKey);
+      } finally {
+        if (!cancelled) {
+          setIsLoadingSlots(false);
+        }
+      }
+    }
+
+    void loadAvailability();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedDate,
+    selectedService,
+    engineerPreference,
+    selectedEngineer,
+    durationMinutes,
+    requestKey,
+  ]);
+
+  // ─── RESET DATE AND TIME ─────────────────────
+
+  function resetDateAndTime() {
+    setSelectedDate("");
+    setSelectedTime(null);
+    setSlots([]);
+    setAvailabilityKey("");
+    setAvailabilityError("");
+    setIsLoadingSlots(false);
   }
 
-  const variants = {
-    initial: { opacity: 0, x: 20 },
-    animate: { opacity: 1, x: 0 },
-    exit: { opacity: 0, x: -20 }
-  };
+  // ─── ENGINEER SELECTION ──────────────────────
+
+  function handleEngineerSelect(
+    preference: EngineerPreference,
+    engineerId: string | null
+  ) {
+    setEngineerPreference(preference);
+    setSelectedEngineer(engineerId);
+    setSelectedService(null);
+    setSelectedAddOns([]);
+    setError("");
+
+    resetDateAndTime();
+
+    if (preference !== "own_engineer") {
+      setOwnEngineerName("");
+    }
+  }
+
+  // ─── SERVICE SELECTION ───────────────────────
+
+  function handleServiceSelect(
+    serviceId: string
+  ) {
+    setSelectedService(serviceId);
+    setSelectedAddOns([]);
+    setError("");
+
+    resetDateAndTime();
+  }
+
+  // ─── DURATION SELECTION ──────────────────────
+
+  function handleDurationSelect(
+    hours: number
+  ) {
+    setDurationMinutes(hours * 60);
+    setError("");
+
+    resetDateAndTime();
+  }
+
+  // ─── DATE SELECTION ──────────────────────────
+
+  function handleDateSelect(
+    date: string
+  ) {
+    setSelectedDate(date);
+    setSelectedTime(null);
+    setSlots([]);
+    setAvailabilityKey("");
+    setAvailabilityError("");
+    setError("");
+  }
+
+  // ─── ADD-ONS ─────────────────────────────────
+
+  function toggleAddOn(id: string) {
+    setSelectedAddOns((previous) =>
+      previous.includes(id)
+        ? previous.filter(
+            (item) => item !== id
+          )
+        : [...previous, id]
+    );
+  }
+
+  // ─── PROMO VALIDATION ────────────────────────
+
+  async function handleApplyPromo() {
+    const code = promoCode
+      .trim()
+      .toUpperCase();
+
+    if (!code || isCheckingPromo) return;
+
+    setIsCheckingPromo(true);
+    setPromoError("");
+
+    try {
+      const result =
+        await validatePromoAction(code);
+
+      if (
+        result.success &&
+        typeof result.discount === "number" &&
+        result.discount >= 0 &&
+        result.discount <= 100
+      ) {
+        setAppliedPromo({
+          code,
+          discount: result.discount,
+        });
+
+        setPromoCode("");
+      } else {
+        setPromoError(
+          result.error ||
+            "Invalid promo code."
+        );
+      }
+    } catch {
+      setPromoError(
+        "Unable to validate promo code."
+      );
+    } finally {
+      setIsCheckingPromo(false);
+    }
+  }
+
+  function removePromo() {
+    setAppliedPromo(null);
+    setPromoCode("");
+    setPromoError("");
+  }
+
+  // ─── NAVIGATION ──────────────────────────────
+
+  const canContinue =
+    currentStep === 1
+      ? !!engineerPreference &&
+        (
+          engineerPreference !== "specific" ||
+          !!selectedEngineer
+        )
+      : currentStep === 2
+      ? !!service && hourlyRate > 0
+      : currentStep === 3
+      ? DURATIONS.includes(
+          durationMinutes / 60
+        )
+      : currentStep === 4
+      ? !!selectedDate &&
+        !!selectedSlot &&
+        !isLoadingSlots
+      : true;
+
+  function handleNext() {
+    if (
+      !canContinue ||
+      isSubmitting
+    ) {
+      return;
+    }
+
+    setError("");
+
+    setCurrentStep((previous) =>
+      Math.min(
+        previous + 1,
+        STEPS.length
+      )
+    );
+  }
+
+  function handleBack() {
+    if (isSubmitting) return;
+
+    setError("");
+
+    setCurrentStep((previous) =>
+      Math.max(previous - 1, 1)
+    );
+  }
+
+  // ─── CREATE BOOKING AND CHECKOUT ──────────────
+
+  async function handleCheckout() {
+    if (
+      !CHECKOUT_ENABLED ||
+      isSubmitting
+    ) {
+      return;
+    }
+
+    setError("");
+
+    if (
+      !selectedService ||
+      !engineerPreference ||
+      !selectedDate ||
+      !selectedTime ||
+      !selectedSlot
+    ) {
+      setError(
+        "Please complete your booking selection."
+      );
+
+      setCurrentStep(4);
+
+      return;
+    }
+
+    const payload = {
+      serviceId: selectedService,
+
+      engineerPreference,
+
+      engineerId:
+        selectedEngineer ?? null,
+
+      durationMinutes,
+
+      date: selectedDate,
+
+      timeSlot: selectedTime,
+
+      firstName: firstName.trim(),
+
+      lastName: lastName.trim(),
+
+      email: email.trim(),
+
+      phone: phone.trim(),
+
+      guestCount,
+
+      ownEngineerName:
+        engineerPreference ===
+        "own_engineer"
+          ? ownEngineerName.trim()
+          : undefined,
+
+      notes: notes.trim(),
+
+      addOnIds: selectedAddOns,
+
+      promoCode: appliedPromo?.code,
+    };
+
+    // Client-side validation.
+    // Server repeats all validation.
+
+    const parsed =
+      createBookingSchema.safeParse(payload);
+
+    if (!parsed.success) {
+      setError(
+        parsed.error.issues[0]?.message ||
+          "Please check your booking details."
+      );
+
+      return;
+    }
+
+    if (deposit < 50) {
+      setError(
+        "The minimum deposit is $0.50."
+      );
+
+      return;
+    }
+
+    setIsSubmitting(true);
+
+    try {
+      const result =
+        await createBookingAction(
+          parsed.data
+        );
+
+      if (
+        result.success &&
+        result.checkoutUrl
+      ) {
+        window.location.assign(
+          result.checkoutUrl
+        );
+
+        return;
+      }
+
+      setError(
+        result.error ||
+          "Unable to create your booking."
+      );
+    } catch {
+      setError(
+        "Unable to initialize checkout. Please contact the studio before retrying."
+      );
+    }
+
+    setIsSubmitting(false);
+  }
+
+  // ─── SUMMARY LABELS ──────────────────────────
+
+  const engineerLabel =
+    engineerPreference === "no_preference"
+      ? "No Preference"
+      : engineerPreference === "own_engineer"
+      ? "Own Engineer"
+      : engineer
+      ? `${engineer.firstName} ${engineer.lastName}`
+      : "Not selected";
+
+  const selectedDateLabel = selectedDate
+    ? new Date(
+        `${selectedDate}T00:00:00Z`
+      ).toLocaleDateString("en-US", {
+        month: "long",
+        day: "numeric",
+        year: "numeric",
+        timeZone: "UTC",
+      })
+    : "";
+
+  // ─── RENDER ──────────────────────────────────
 
   return (
-    <div className="bg-studio-black min-h-screen py-6 md:py-10 overflow-hidden">
+    <div className="bg-studio-black min-h-screen py-6 md:py-10">
+
       <div className="container mx-auto px-4 max-w-6xl">
-        <div className="mb-6 md:mb-8">
-          <h1 className="font-heading text-2xl md:text-3xl font-bold text-white mb-2">Book Your Session</h1>
+
+        {/* Page heading */}
+
+        <div className="mb-6">
+
+          <h1 className="font-heading text-2xl md:text-3xl font-bold text-white mb-2">
+            Book Your Session
+          </h1>
+
+          <p className="text-sm text-muted-foreground">
+            Customize your studio booking.
+          </p>
+
         </div>
 
-        <ProgressBar currentStep={currentStep} steps={STEPS} />
+        <ProgressBar
+          currentStep={currentStep}
+          steps={STEPS}
+        />
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 md:gap-8 mt-6 md:mt-8">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
 
-          {/* Main Content */}
-          <div className="lg:col-span-2 min-h-[400px]">
-            <AnimatePresence mode="wait">
-              {currentStep === 1 && (
-                <motion.div key="step1" variants={variants} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.3 }} className="space-y-4">
-                  <h2 className="font-heading text-xl text-white mb-4">Select Service</h2>
-                  <div className="grid gap-4">
-                    {dbServices.map((s) => (
-                      <div
-                        key={s.id}
-                        onClick={() => setSelectedService(s.id)}
-                        className={cn(
-                          "cursor-pointer rounded-lg border p-4 flex items-center gap-4 transition-all duration-200",
-                          selectedService === s.id ? "border-studio-gold bg-studio-dark shadow-[0_0_15px_rgba(212,175,55,0.2)]" : "border-border bg-studio-black hover:border-gray-500"
-                        )}
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={s.imageUrl || ""} alt={s.title} className="w-16 h-16 md:w-20 md:h-20 rounded object-cover" />
-                        <div className="flex-1">
-                          <h3 className="font-heading font-semibold text-white">{s.title}</h3>
-                          <p className="text-sm text-muted-foreground">${s.price / 100}/hr</p>
-                        </div>
-                        <div className={cn(
-                          "h-6 w-6 rounded-full border flex items-center justify-center transition-colors shrink-0",
-                          selectedService === s.id ? "border-studio-gold bg-studio-gold" : "border-muted-foreground"
-                        )}>
-                          {selectedService === s.id && <Check size={14} className="text-studio-black" />}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </motion.div>
-              )}
+          {/* Main booking content */}
 
-              {currentStep === 2 && (
-                <motion.div key="step2" variants={variants} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.3 }} className="space-y-6">
-                  <h2 className="font-heading text-xl text-white">Select Date & Time</h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <Card className="bg-studio-dark border-border">
-                      <CardContent className="p-4">
-                        <div className="flex items-center justify-between mb-4">
-                          <h3 className="font-semibold text-white flex items-center gap-2">
-                            <CalendarIcon size={18} className="text-studio-gold" /> {calendarData.monthName}
-                          </h3>
-                        </div>
-                        <div className="grid grid-cols-7 gap-1 text-center mb-2 text-xs text-muted-foreground">
-                          {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map(d => <div key={d}>{d}</div>)}
-                        </div>
-                        <div className="grid grid-cols-7 gap-1 text-sm">
-                          {calendarData.days.map((day, i) => (
-                            <div key={i} className="aspect-square flex items-center justify-center">
-                              {day && (
-                                <button
-                                  onClick={() => setSelectedDate(day)}
-                                  className={cn(
-                                    "h-9 w-9 md:h-10 md:w-10 rounded-full flex items-center justify-center transition-all duration-200",
-                                    selectedDate === day ? "bg-studio-gold text-studio-black font-bold scale-110 shadow-lg shadow-studio-gold/30" : "text-gray-300 hover:bg-studio-panel"
-                                  )}
-                                >
-                                  {day}
-                                </button>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </CardContent>
-                    </Card>
-                    <div>
-                      <h3 className="font-semibold text-white mb-3 flex items-center gap-2">
-                        <Clock size={18} className="text-studio-gold" /> Available Times
-                      </h3>
-                      <div className="grid grid-cols-3 gap-2">
-                        {timeSlots.map(time => (
-                          <button
-                            key={time}
-                            onClick={() => setSelectedTime(time)}
-                            className={cn(
-                              "py-3 text-xs rounded border transition-all duration-200",
-                              selectedTime === time ? "bg-studio-gold text-studio-black border-studio-gold font-bold shadow-md shadow-studio-gold/20" : "bg-studio-dark text-gray-300 border-border hover:border-studio-gold"
-                            )}
-                          >
-                            {time}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </motion.div>
-              )}
+          <div className="lg:col-span-2">
 
-              {currentStep === 3 && (
-                <motion.div key="step3" variants={variants} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.3 }} className="space-y-4">
-                  <h2 className="font-heading text-xl text-white mb-4">Select Additional Services</h2>
-                  <div className="grid gap-4">
-                    {dbAddOns.map((addon) => (
-                      <div
-                        key={addon.id}
-                        onClick={() => toggleAddOn(addon.id)}
-                        className={cn(
-                          "cursor-pointer rounded-lg border p-4 flex items-center justify-between transition-all duration-200",
-                          selectedAddOns.includes(addon.id) ? "border-studio-gold bg-studio-dark shadow-[0_0_15px_rgba(212,175,55,0.2)]" : "border-border bg-studio-black hover:border-gray-500"
-                        )}
-                      >
+            <Card className="bg-studio-dark border-white/10">
+
+              <CardContent className="p-5 md:p-7">
+
+                <AnimatePresence mode="wait">
+
+                  <motion.div
+                    key={currentStep}
+                    initial={{
+                      opacity: 0,
+                      x: 15,
+                    }}
+                    animate={{
+                      opacity: 1,
+                      x: 0,
+                    }}
+                    exit={{
+                      opacity: 0,
+                      x: -15,
+                    }}
+                    transition={{
+                      duration: 0.2,
+                    }}
+                  >
+
+                    {/* STEP 1 — ENGINEER */}
+
+                    {currentStep === 1 && (
+                      <EngineerSelection
+                        engineers={dbEngineers}
+                        engineerServices={
+                          dbEngineerServices
+                        }
+                        selectedEngineer={
+                          selectedEngineer
+                        }
+                        preference={
+                          engineerPreference
+                        }
+                        onSelect={
+                          handleEngineerSelect
+                        }
+                      />
+                    )}
+
+                    {/* STEP 2 — SERVICE */}
+
+                    {currentStep === 2 && (
+                      <div className="space-y-5">
+
                         <div>
-                          <h3 className="font-heading font-semibold text-white">{addon.title}</h3>
-                          <p className="text-sm text-studio-gold">+${addon.price / 100}</p>
+
+                          <h2 className="font-heading text-2xl font-bold text-white">
+                            Select Your Service
+                          </h2>
+
+                          <p className="text-sm text-muted-foreground mt-2">
+                            Services available for{" "}
+                            {engineerLabel}.
+                          </p>
+
                         </div>
-                        <div className={cn(
-                          "h-6 w-6 rounded border flex items-center justify-center transition-colors",
-                          selectedAddOns.includes(addon.id) ? "border-studio-gold bg-studio-gold" : "border-muted-foreground"
-                        )}>
-                          {selectedAddOns.includes(addon.id) && <Check size={14} className="text-studio-black" />}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </motion.div>
-              )}
 
-              {currentStep === 4 && (
-                <motion.div key="step4" variants={variants} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.3 }} className="space-y-6">
-                  <h2 className="font-heading text-xl text-white mb-4">Customer Details & Payment</h2>
-                  {error && <div className="bg-red-500/10 border border-red-500/50 text-red-500 p-3 rounded text-sm">{error}</div>}
-                  <Card className="bg-studio-dark border-border">
-                    <CardContent className="p-6 space-y-4">
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-2">
-                          <Label>First Name</Label>
-                          <Input value={firstName} onChange={e => setFirstName(e.target.value)} placeholder="John" className="bg-studio-black border-border focus-visible:ring-studio-gold transition-shadow" />
-                        </div>
-                        <div className="space-y-2">
-                          <Label>Last Name</Label>
-                          <Input value={lastName} onChange={e => setLastName(e.target.value)} placeholder="Doe" className="bg-studio-black border-border focus-visible:ring-studio-gold transition-shadow" />
-                        </div>
-                      </div>
-                      <div className="space-y-2">
-                        <Label>Email</Label>
-                        <Input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="john@example.com" className="bg-studio-black border-border focus-visible:ring-studio-gold transition-shadow" />
-                      </div>
-                      <div className="space-y-2">
-                        <Label>Phone</Label>
-                        <Input type="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="(555) 123-4567" className="bg-studio-black border-border focus-visible:ring-studio-gold transition-shadow" />
-                      </div>
-                    </CardContent>
-                  </Card>
-                  <div className="p-4 border border-border rounded-lg bg-studio-panel flex items-center gap-4">
-                    <CreditCard className="text-studio-gold" />
-                    <div>
-                      <h4 className="font-semibold text-white">Secure Deposit</h4>
-                      <p className="text-xs text-muted-foreground">Payment processing is handled securely via Stripe.</p>
-                    </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            <div className="flex flex-col-reverse sm:flex-row justify-between gap-4 mt-8 pt-6 border-t border-border">
-              <Button
-                variant="outline"
-                onClick={handleBack}
-                disabled={currentStep === 1 || isPending}
-                className="w-full sm:w-auto"
-              >
-                Back
-              </Button>
-
-              {currentStep < 4 ? (
-                <Button
-                  onClick={handleNext}
-                  disabled={(currentStep === 1 && !selectedService) || (currentStep === 2 && (!selectedDate || !selectedTime))}
-                  className="w-full sm:w-auto"
-                >
-                  Next Step
-                </Button>
-              ) : (
-                <Button
-                  onClick={handleSubmit}
-                  disabled={isPending || !firstName || !email}
-                  className="w-full sm:w-auto"
-                >
-                  {isPending ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Processing...</> : "Pay & Confirm"}
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {/* Sidebar Summary with Promo Code */}
-          <div className="lg:col-span-1">
-            <Card className="bg-studio-dark border-border sticky top-24 shadow-xl shadow-black/50">
-              <CardContent className="p-6">
-                <h3 className="font-heading text-lg font-semibold text-white mb-4">Booking Summary</h3>
-                {!selectedService ? (
-                  <p className="text-sm text-muted-foreground">Select a service to see details.</p>
-                ) : (
-                  <div className="space-y-3 text-sm">
-                    <div className="flex justify-between text-gray-300">
-                      <span>Service</span>
-                      <span className="font-medium text-white text-right ml-4">{service?.title}</span>
-                    </div>
-                    {selectedDate && selectedTime && (
-                      <div className="flex justify-between text-gray-300">
-                        <span>Date & Time</span>
-                        <span className="font-medium text-white text-right ml-4">
-                          {calendarData.monthName.split(' ')[0]} {selectedDate} at {selectedTime}
-                        </span>
-                      </div>
-                    )}
-                    <div className="flex justify-between text-gray-300">
-                      <span>Base Rate</span>
-                      <span className="font-medium text-white">${basePrice / 100}.00</span>
-                    </div>
-                    {selectedAddOns.length > 0 && (
-                      <div className="border-t border-border pt-3">
-                        <span className="text-xs text-muted-foreground uppercase tracking-wider mb-2 block">Add-ons</span>
-                        {selectedAddOns.map(id => {
-                          const addon = dbAddOns.find(a => a.id === id);
-                          return (
-                            <div key={id} className="flex justify-between text-gray-300 mb-1">
-                              <span className="text-xs">{addon?.title}</span>
-                              <span className="font-medium text-white">+${(addon?.price || 0) / 100}.00</span>
-                            </div>
-                          )
-                        })}
-                      </div>
-                    )}
-
-                    {/* Promo Code Section */}
-                    <div className="border-t border-border pt-4 mt-4">
-                      {!appliedPromo ? (
-                        <div className="space-y-2">
-                          <div className="flex gap-2">
-                            <Input
-                              placeholder="Promo Code"
-                              value={promoCode}
-                              onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
-                              className="bg-studio-black border-border h-8 text-xs uppercase"
-                            />
-                            <Button
-                              size="sm"
-                              variant="default"
-                              onClick={handleApplyPromo}
-                              disabled={isCheckingPromo || !promoCode}
-                              className="h-8 bg-studio-gold text-studio-black hover:bg-studio-goldHover"
-                            >
-                              {isCheckingPromo ? <Loader2 size={12} className="animate-spin" /> : "Apply"}
-                            </Button>
+                        {availableServices.length ===
+                          0 && (
+                          <div className="rounded-xl border border-white/10 p-6 text-center text-muted-foreground">
+                            No services are currently
+                            available for this selection.
                           </div>
-                          {promoError && <p className="text-red-500 text-xs">{promoError}</p>}
-                        </div>
-                      ) : (
-                        <div className="flex items-center justify-between bg-green-500/10 border border-green-500/20 px-3 py-2 rounded-md">
-                          <span className="text-xs font-semibold text-green-500 flex items-center gap-1">
-                            <Tag size={12} /> {appliedPromo.code} ({appliedPromo.discount}% OFF)
-                          </span>
-                          <button onClick={removePromo} className="text-green-500 hover:text-green-400">
-                            <X size={14} />
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                        )}
 
-                    <div className="border-t border-border pt-4 mt-2">
-                      <div className="flex justify-between font-bold text-white mb-2">
-                        <span>Subtotal</span>
-                        <span>${(basePrice + addOnsPrice) / 100}.00</span>
-                      </div>
-                      {appliedPromo && (
-                        <div className="flex justify-between text-green-500 mb-2 text-sm">
-                          <span>Discount</span>
-                          <span>-${(discountAmount / 100).toFixed(2)}</span>
+                        <div className="grid gap-4 sm:grid-cols-2">
+
+                          {availableServices.map(
+                            (item) => (
+                              <button
+                                type="button"
+                                key={item.id}
+                                className={
+                                  selectionClass(
+                                    selectedService ===
+                                      item.id
+                                  )
+                                }
+                                onClick={() =>
+                                  handleServiceSelect(
+                                    item.id
+                                  )
+                                }
+                              >
+
+                                {item.imageUrl && (
+                                  <div
+                                    className="h-36 rounded-lg bg-cover bg-center mb-4"
+                                    style={{
+                                      backgroundImage:
+                                        `url("${item.imageUrl}")`,
+                                    }}
+                                  />
+                                )}
+
+                                <div className="flex items-start justify-between gap-3">
+
+                                  <h3 className="font-heading font-semibold text-white">
+                                    {item.title}
+                                  </h3>
+
+                                  {selectedService ===
+                                    item.id && (
+                                    <Check className="w-5 h-5 text-studio-gold shrink-0" />
+                                  )}
+
+                                </div>
+
+                                <p className="text-studio-gold font-bold mt-2">
+                                  {formatPrice(
+                                    getHourlyRate(item)
+                                  )}
+                                  /hr
+                                </p>
+
+                                {item.description && (
+                                  <p className="text-xs text-muted-foreground mt-3 leading-relaxed">
+                                    {item.description}
+                                  </p>
+                                )}
+
+                              </button>
+                            )
+                          )}
+
                         </div>
-                      )}
-                      <div className="flex justify-between text-studio-gold font-bold text-lg pt-2 border-t border-border">
-                        <span>Deposit Due</span>
-                        <span>${deposit}.00</span>
+
                       </div>
-                      <p className="text-xs text-muted-foreground text-right mt-1">Balance of ${balance}.00 due at studio</p>
-                    </div>
+                    )}
+
+                    {/* STEP 3 — DURATION */}
+
+                    {currentStep === 3 && (
+                      <div className="space-y-5">
+
+                        <div>
+
+                          <h2 className="font-heading text-2xl font-bold text-white">
+                            Select Session Duration
+                          </h2>
+
+                          <p className="text-sm text-muted-foreground mt-2">
+                            How long would you like
+                            to book the studio?
+                          </p>
+
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+
+                          {DURATIONS.map((hours) => (
+                            <button
+                              type="button"
+                              key={hours}
+                              onClick={() =>
+                                handleDurationSelect(
+                                  hours
+                                )
+                              }
+                              className={cn(
+                                selectionClass(
+                                  durationMinutes ===
+                                    hours * 60
+                                ),
+                                "text-center"
+                              )}
+                            >
+
+                              <Clock className="w-6 h-6 text-studio-gold mx-auto mb-3" />
+
+                              <p className="text-xl font-bold text-white">
+                                {hours} Hours
+                              </p>
+
+                              <p className="text-sm text-studio-gold mt-2">
+                                {formatPrice(
+                                  hourlyRate * hours
+                                )}
+                              </p>
+
+                            </button>
+                          ))}
+
+                        </div>
+
+                      </div>
+                    )}
+
+                    {/* STEP 4 — DATE AND TIME */}
+
+                    {currentStep === 4 && (
+                      <div className="space-y-6">
+
+                        <div>
+
+                          <h2 className="font-heading text-2xl font-bold text-white">
+                            Choose Date & Time
+                          </h2>
+
+                          <p className="text-sm text-muted-foreground mt-2">
+                            Select an available time
+                            for your{" "}
+                            {durationMinutes / 60}
+                            -hour session.
+                          </p>
+
+                        </div>
+
+                        <div className="space-y-3">
+
+                          <Label
+                            htmlFor="booking-date"
+                            className="flex items-center gap-2"
+                          >
+                            <CalendarDays className="w-4 h-4 text-studio-gold" />
+                            Session Date
+                          </Label>
+
+                          <Input
+                            id="booking-date"
+                            type="date"
+                            value={selectedDate}
+                            onChange={(event) =>
+                              handleDateSelect(
+                                event.target.value
+                              )
+                            }
+                            className="bg-black/30 border-white/10 text-white h-12"
+                          />
+
+                          <p className="text-xs text-muted-foreground">
+                            All session times are based
+                            on the studio&apos;s local
+                            time.
+                          </p>
+
+                        </div>
+
+                        <div className="space-y-3">
+
+                          <Label className="flex items-center gap-2">
+                            <Clock className="w-4 h-4 text-studio-gold" />
+                            Available Time Slots
+                          </Label>
+
+                          {!selectedDate ? (
+                            <div className="rounded-xl border border-dashed border-white/10 p-8 text-center text-sm text-muted-foreground">
+                              Select a date to view
+                              available time slots.
+                            </div>
+                          ) : isLoadingSlots ||
+                            !hasCurrentAvailability ? (
+                            <div className="flex flex-col items-center py-10 gap-3">
+
+                              <Loader2 className="w-7 h-7 animate-spin text-studio-gold" />
+
+                              <p className="text-sm text-muted-foreground">
+                                Checking availability...
+                              </p>
+
+                            </div>
+                          ) : availabilityError ? (
+                            <div className="space-y-3">
+
+                              <p className="text-sm text-red-400">
+                                {availabilityError}
+                              </p>
+
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() =>
+                                  setRefreshAvailability(
+                                    (value) =>
+                                      value + 1
+                                  )
+                                }
+                              >
+                                Try Again
+                              </Button>
+
+                            </div>
+                          ) : (
+                            <>
+
+                              {!visibleSlots.some(
+                                (slot) =>
+                                  slot.available
+                              ) && (
+                                <p className="rounded-lg border border-yellow-500/20 bg-yellow-500/5 p-4 text-sm text-yellow-400">
+                                  No available sessions
+                                  for this date.
+                                  Please choose another
+                                  date.
+                                </p>
+                              )}
+
+                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+
+                                {visibleSlots.map(
+                                  (slot) => (
+                                    <button
+                                      type="button"
+                                      key={slot.time}
+                                      disabled={
+                                        !slot.available
+                                      }
+                                      onClick={() => {
+                                        setSelectedTime(
+                                          slot.time
+                                        );
+                                        setError("");
+                                      }}
+                                      className={cn(
+                                        "rounded-lg border p-3 text-center transition-all",
+                                        !slot.available
+                                          ? "border-white/5 bg-white/5 opacity-40 cursor-not-allowed"
+                                          : selectedTime ===
+                                            slot.time
+                                          ? "border-studio-gold bg-studio-gold/10"
+                                          : "border-white/10 hover:border-studio-gold"
+                                      )}
+                                    >
+
+                                      <p className="font-medium text-sm text-white">
+                                        {slot.time}
+                                      </p>
+
+                                      <p className="text-xs text-muted-foreground mt-1">
+                                        to {slot.endTime}
+                                      </p>
+
+                                      {!slot.available && (
+                                        <p className="text-[10px] mt-1 text-red-400">
+                                          Unavailable
+                                        </p>
+                                      )}
+
+                                    </button>
+                                  )
+                                )}
+
+                              </div>
+
+                            </>
+                          )}
+
+                        </div>
+
+                      </div>
+                    )}
+
+                    {/* STEP 5 — ADD-ONS */}
+
+                    {currentStep === 5 && (
+                      <div className="space-y-5">
+
+                        <div>
+
+                          <h2 className="font-heading text-2xl font-bold text-white">
+                            Enhance Your Session
+                          </h2>
+
+                          <p className="text-sm text-muted-foreground mt-2">
+                            Choose optional add-ons
+                            for your booking.
+                          </p>
+
+                        </div>
+
+                        {dbAddOns.length === 0 && (
+                          <p className="text-sm text-muted-foreground">
+                            No additional services
+                            are currently available.
+                          </p>
+                        )}
+
+                        <div className="space-y-3">
+
+                          {dbAddOns.map((item) => {
+                            const selected =
+                              selectedAddOns.includes(
+                                item.id
+                              );
+
+                            return (
+                              <button
+                                type="button"
+                                key={item.id}
+                                onClick={() =>
+                                  toggleAddOn(item.id)
+                                }
+                                className={
+                                  selectionClass(
+                                    selected
+                                  )
+                                }
+                              >
+
+                                <div className="flex items-center justify-between gap-4">
+
+                                  <div className="flex items-center gap-3">
+
+                                    <div className={cn(
+                                      "w-5 h-5 rounded border flex items-center justify-center",
+                                      selected
+                                        ? "bg-studio-gold border-studio-gold"
+                                        : "border-white/30"
+                                    )}>
+
+                                      {selected && (
+                                        <Check className="w-4 h-4 text-black" />
+                                      )}
+
+                                    </div>
+
+                                    <span className="font-medium text-white">
+                                      {item.title}
+                                    </span>
+
+                                  </div>
+
+                                  <span className="font-semibold text-studio-gold">
+                                    +{formatPrice(
+                                      item.price
+                                    )}
+                                  </span>
+
+                                </div>
+
+                              </button>
+                            );
+                          })}
+
+                        </div>
+
+                        <p className="text-xs text-muted-foreground">
+                          Add-ons are optional.
+                          You can continue without
+                          selecting any.
+                        </p>
+
+                      </div>
+                    )}
+
+                    {/* STEP 6 — PAYMENT */}
+
+                    {currentStep === 6 && (
+                      <div className="space-y-6">
+
+                        <div>
+
+                          <h2 className="font-heading text-2xl font-bold text-white">
+                            Your Details & Payment
+                          </h2>
+
+                          <p className="text-sm text-muted-foreground mt-2">
+                            Enter your information
+                            to complete your booking.
+                          </p>
+
+                        </div>
+
+                        <fieldset
+                          disabled={isSubmitting}
+                          className="space-y-5"
+                        >
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+
+                            <div className="space-y-2">
+
+                              <Label htmlFor="firstName">
+                                First Name *
+                              </Label>
+
+                              <Input
+                                id="firstName"
+                                value={firstName}
+                                onChange={(event) =>
+                                  setFirstName(
+                                    event.target.value
+                                  )
+                                }
+                                placeholder="First name"
+                                autoComplete="given-name"
+                              />
+
+                            </div>
+
+                            <div className="space-y-2">
+
+                              <Label htmlFor="lastName">
+                                Last Name *
+                              </Label>
+
+                              <Input
+                                id="lastName"
+                                value={lastName}
+                                onChange={(event) =>
+                                  setLastName(
+                                    event.target.value
+                                  )
+                                }
+                                placeholder="Last name"
+                                autoComplete="family-name"
+                              />
+
+                            </div>
+
+                            <div className="space-y-2">
+
+                              <Label htmlFor="email">
+                                Email Address *
+                              </Label>
+
+                              <Input
+                                id="email"
+                                type="email"
+                                value={email}
+                                onChange={(event) =>
+                                  setEmail(
+                                    event.target.value
+                                  )
+                                }
+                                placeholder="you@example.com"
+                                autoComplete="email"
+                              />
+
+                            </div>
+
+                            <div className="space-y-2">
+
+                              <Label htmlFor="phone">
+                                Phone Number
+                              </Label>
+
+                              <Input
+                                id="phone"
+                                type="tel"
+                                value={phone}
+                                onChange={(event) =>
+                                  setPhone(
+                                    event.target.value
+                                  )
+                                }
+                                placeholder="Phone number"
+                                autoComplete="tel"
+                              />
+
+                            </div>
+
+                          </div>
+
+                          <div className="space-y-2">
+
+                            <Label htmlFor="guestCount">
+                              Number of Guests
+                            </Label>
+
+                            <Input
+                              id="guestCount"
+                              type="number"
+                              min={1}
+                              max={100}
+                              value={guestCount}
+                              onChange={(event) =>
+                                setGuestCount(
+                                  Number(
+                                    event.target.value
+                                  )
+                                )
+                              }
+                            />
+
+                          </div>
+
+                          {engineerPreference ===
+                            "own_engineer" && (
+                            <div className="space-y-2">
+
+                              <Label htmlFor="ownEngineerName">
+                                Your Engineer&apos;s Name *
+                              </Label>
+
+                              <Input
+                                id="ownEngineerName"
+                                value={ownEngineerName}
+                                onChange={(event) =>
+                                  setOwnEngineerName(
+                                    event.target.value
+                                  )
+                                }
+                                placeholder="Enter engineer name"
+                              />
+
+                            </div>
+                          )}
+
+                          <div className="space-y-2">
+
+                            <Label htmlFor="notes">
+                              Additional Notes
+                            </Label>
+
+                            <textarea
+                              id="notes"
+                              value={notes}
+                              maxLength={2000}
+                              onChange={(event) =>
+                                setNotes(
+                                  event.target.value
+                                )
+                              }
+                              placeholder="Any special requests?"
+                              rows={4}
+                              className="w-full rounded-lg border border-white/10 bg-black/30 p-3 text-sm text-white outline-none focus:border-studio-gold"
+                            />
+
+                          </div>
+
+                          {/* Promo code */}
+
+                          <div className="space-y-3">
+
+                            <Label className="flex items-center gap-2">
+                              <Tag className="w-4 h-4 text-studio-gold" />
+                              Promo Code
+                            </Label>
+
+                            {appliedPromo ? (
+                              <div className="flex items-center justify-between rounded-lg border border-green-500/20 bg-green-500/5 p-3">
+
+                                <div>
+
+                                  <p className="text-sm font-semibold text-green-400">
+                                    {appliedPromo.code}
+                                  </p>
+
+                                  <p className="text-xs text-green-400">
+                                    {appliedPromo.discount}
+                                    % discount applied
+                                  </p>
+
+                                </div>
+
+                                <button
+                                  type="button"
+                                  aria-label="Remove promo code"
+                                  onClick={removePromo}
+                                >
+                                  <X className="w-4 h-4 text-muted-foreground" />
+                                </button>
+
+                              </div>
+                            ) : (
+                              <div className="flex gap-2">
+
+                                <Input
+                                  value={promoCode}
+                                  onChange={(event) =>
+                                    setPromoCode(
+                                      event.target.value
+                                    )
+                                  }
+                                  placeholder="Enter promo code"
+                                />
+
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  disabled={
+                                    isCheckingPromo ||
+                                    !promoCode.trim()
+                                  }
+                                  onClick={
+                                    handleApplyPromo
+                                  }
+                                >
+                                  {isCheckingPromo ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : (
+                                    "Apply"
+                                  )}
+                                </Button>
+
+                              </div>
+                            )}
+
+                            {promoError && (
+                              <p className="text-xs text-red-400">
+                                {promoError}
+                              </p>
+                            )}
+
+                          </div>
+
+                        </fieldset>
+
+                        {/* Deposit information */}
+
+                        <div className="rounded-xl border border-studio-gold/20 bg-studio-gold/5 p-5">
+
+                          <div className="flex items-center gap-2 mb-3">
+
+                            <CreditCard className="w-5 h-5 text-studio-gold" />
+
+                            <h3 className="font-semibold text-white">
+                              Secure Payment
+                            </h3>
+
+                          </div>
+
+                          <p className="text-sm text-muted-foreground">
+                            A 50% deposit is required
+                            to confirm your booking.
+                            Payment is processed
+                            securely through Stripe.
+                          </p>
+
+                          <p className="text-2xl font-bold text-studio-gold mt-4">
+                            {formatPrice(deposit)}
+                          </p>
+
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Deposit payable now
+                          </p>
+
+                        </div>
+
+                      </div>
+                    )}
+
+                  </motion.div>
+
+                </AnimatePresence>
+
+                {/* General error */}
+
+                {error && (
+                  <div
+                    role="alert"
+                    className="mt-5 rounded-lg border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400"
+                  >
+                    {error}
                   </div>
                 )}
+
+                {/* Navigation buttons */}
+
+                <div className="flex justify-between items-center gap-4 mt-8 pt-5 border-t border-white/10">
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleBack}
+                    disabled={
+                      currentStep === 1 ||
+                      isSubmitting
+                    }
+                  >
+                    <ChevronLeft className="w-4 h-4 mr-1" />
+                    Back
+                  </Button>
+
+                  {currentStep < STEPS.length ? (
+                    <Button
+                      type="button"
+                      disabled={!canContinue}
+                      onClick={handleNext}
+                    >
+                      Continue
+                      <ChevronRight className="w-4 h-4 ml-1" />
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      disabled={
+                        !CHECKOUT_ENABLED ||
+                        isSubmitting ||
+                        isCheckingPromo ||
+                        !selectedSlot
+                      }
+                      onClick={handleCheckout}
+                    >
+                      {isSubmitting ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin mr-2" />
+                          Processing...
+                        </>
+                      ) : (
+                        <>
+                          <CreditCard className="w-4 h-4 mr-2" />
+                          Pay {formatPrice(deposit)}
+                        </>
+                      )}
+                    </Button>
+                  )}
+
+                </div>
+
+                {currentStep === 6 &&
+                  !CHECKOUT_ENABLED && (
+                    <p className="mt-4 text-xs text-center text-muted-foreground">
+                      Checkout is temporarily
+                      disabled during system testing.
+                    </p>
+                  )}
+
               </CardContent>
+
             </Card>
+
           </div>
+
+          {/* BOOKING SUMMARY SIDEBAR */}
+
+          <div className="lg:col-span-1">
+
+            <Card className="bg-studio-dark border-white/10 lg:sticky lg:top-24">
+
+              <CardContent className="p-5 space-y-5">
+
+                <h2 className="font-heading text-xl font-bold text-white">
+                  Booking Summary
+                </h2>
+
+                <div className="space-y-4 text-sm">
+
+                  <div>
+
+                    <p className="text-xs text-muted-foreground">
+                      Engineer
+                    </p>
+
+                    <p className="text-white font-medium mt-1">
+                      {engineerLabel}
+                    </p>
+
+                  </div>
+
+                  {service && (
+                    <div>
+
+                      <p className="text-xs text-muted-foreground">
+                        Service
+                      </p>
+
+                      <p className="text-white font-medium mt-1">
+                        {service.title}
+                      </p>
+
+                    </div>
+                  )}
+
+                  {service && (
+                    <div className="flex justify-between gap-3">
+
+                      <span className="text-muted-foreground">
+                        Duration
+                      </span>
+
+                      <span className="text-white">
+                        {durationMinutes / 60} hours
+                      </span>
+
+                    </div>
+                  )}
+
+                  {selectedDate && (
+                    <div className="flex justify-between gap-3">
+
+                      <span className="text-muted-foreground">
+                        Date
+                      </span>
+
+                      <span className="text-white text-right">
+                        {selectedDateLabel}
+                      </span>
+
+                    </div>
+                  )}
+
+                  {selectedSlot && (
+                    <div className="flex justify-between gap-3">
+
+                      <span className="text-muted-foreground">
+                        Time
+                      </span>
+
+                      <span className="text-white text-right">
+                        {selectedSlot.time}
+                        {" – "}
+                        {selectedSlot.endTime}
+                      </span>
+
+                    </div>
+                  )}
+
+                </div>
+
+                <div className="border-t border-white/10 pt-5 space-y-3 text-sm">
+
+                  <div className="flex justify-between">
+
+                    <span className="text-muted-foreground">
+                      Hourly Rate
+                    </span>
+
+                    <span className="text-white">
+                      {formatPrice(hourlyRate)}
+                    </span>
+
+                  </div>
+
+                  <div className="flex justify-between">
+
+                    <span className="text-muted-foreground">
+                      Session Price
+                    </span>
+
+                    <span className="text-white">
+                      {formatPrice(sessionPrice)}
+                    </span>
+
+                  </div>
+
+                  {selectedAddOns.map((id) => {
+                    const item = dbAddOns.find(
+                      (addon) => addon.id === id
+                    );
+
+                    if (!item) return null;
+
+                    return (
+                      <div
+                        key={id}
+                        className="flex justify-between gap-3"
+                      >
+
+                        <span className="text-muted-foreground">
+                          {item.title}
+                        </span>
+
+                        <span className="text-white">
+                          {formatPrice(item.price)}
+                        </span>
+
+                      </div>
+                    );
+                  })}
+
+                  <div className="flex justify-between">
+
+                    <span className="text-muted-foreground">
+                      Subtotal
+                    </span>
+
+                    <span className="text-white">
+                      {formatPrice(subtotal)}
+                    </span>
+
+                  </div>
+
+                  {appliedPromo && (
+                    <div className="flex justify-between text-green-400">
+
+                      <span>
+                        Discount ({appliedPromo.discount}%)
+                      </span>
+
+                      <span>
+                        -{formatPrice(discountAmount)}
+                      </span>
+
+                    </div>
+                  )}
+
+                </div>
+
+                <div className="border-t border-white/10 pt-4 flex justify-between items-center">
+
+                  <span className="font-semibold text-white">
+                    Total
+                  </span>
+
+                  <span className="text-2xl font-bold text-studio-gold">
+                    {formatPrice(totalPrice)}
+                  </span>
+
+                </div>
+
+                <div className="rounded-xl border border-studio-gold/20 bg-studio-gold/5 p-4">
+
+                  <p className="text-xs text-muted-foreground">
+                    Deposit Due Now (50%)
+                  </p>
+
+                  <p className="text-2xl font-bold text-studio-gold mt-2">
+                    {formatPrice(deposit)}
+                  </p>
+
+                </div>
+
+                <div className="flex justify-between gap-3 text-sm">
+
+                  <span className="text-muted-foreground">
+                    Remaining Balance
+                  </span>
+
+                  <span className="font-semibold text-white">
+                    {formatPrice(balance)}
+                  </span>
+
+                </div>
+
+              </CardContent>
+
+            </Card>
+
+          </div>
+
         </div>
+
       </div>
+
     </div>
   );
 }

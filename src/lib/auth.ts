@@ -1,3 +1,4 @@
+import "server-only";
 import { cookies } from "next/headers";
 import { db } from "@/db";
 import { sessions, users } from "@/db/schema";
@@ -8,6 +9,9 @@ import { encodeHexLowerCase } from "@oslojs/encoding";
 // Creates a secure session
 export async function createSession(userId: string) {
   const sessionId = crypto.randomUUID();
+  const cookieStore = await cookies();
+  const old = cookieStore.get("session")?.value;
+  if (old) await db.delete(sessions).where(eq(sessions.id, encodeHexLowerCase(sha256(new TextEncoder().encode(old)))));
   const sessionToken = sha256(new TextEncoder().encode(sessionId));
   const sessionIdHash = encodeHexLowerCase(sessionToken);
   
@@ -19,11 +23,11 @@ export async function createSession(userId: string) {
     expiresAt,
   });
 
-  const cookieStore = await cookies();
   cookieStore.set("session", sessionId, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
+    path: "/",
     expires: expiresAt,
   });
 }
@@ -39,7 +43,7 @@ export async function validateSession() {
   const tokenHash = encodeHexLowerCase(sha256(new TextEncoder().encode(token)));
 
   const result = await db
-    .select({ user: users, session: sessions })
+    .select({ user: { id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName, role: users.role, phone: users.phone, imageUrl: users.imageUrl, bio: users.bio, createdAt: users.createdAt }, session: sessions })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
     .where(eq(sessions.id, tokenHash))

@@ -1,105 +1,80 @@
 "use server";
-
 import { db } from "@/db";
-import { users, passwordResetTokens } from "@/db/schema"; 
-import { eq } from "drizzle-orm";
+import { users, sessions, passwordResetTokens } from "@/db/schema";
+import { eq, sql } from "drizzle-orm";
 import { verify, hash } from "@node-rs/argon2";
 import { createSession } from "@/lib/auth";
 import { Resend } from "resend";
-import { randomUUID } from "crypto";
-
-const resend = new Resend(process.env.RESEND_API_KEY);
-
-// ─── 1. LOGIN ACTION ──────────────────────────────────────
-export async function loginAction(prevState: any, formData: FormData) {
-  const email = formData.get("email") as string;
-  const password = formData.get("password") as string;
-
-  if (!email || !password) {
-    return { error: "Email and password are required." };
-  }
-
-  const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
-
-  if (!user || !user.passwordHash) {
-    return { error: "Invalid email or password." };
-  }
-
-  const isValidPassword = await verify(user.passwordHash, password);
-
-  if (!isValidPassword) {
-    return { error: "Invalid email or password." };
-  }
-
-  if (user.role !== "admin" && user.role !== "staff") {
-    return { error: "You do not have permission to access this portal." };
-  }
-
-  await createSession(user.id);
-
-  return { success: true, role: user.role };
+import { randomBytes, createHash } from "node:crypto";
+import { z } from "zod";
+import { allowRequest, requestIp } from "@/lib/rate-limit";
+type Result = {success?: boolean; error?: string; role?: "admin" | "staff"};
+const emailSchema = z.string().trim().email().max(254).toLowerCase();
+const digest = (token: string) => createHash("sha256").update(token).digest("hex");
+export async function loginAction(_prev: Result | null, formData: FormData): Promise<Result> {
+  const email = emailSchema.safeParse(formData.get("email"));
+  const password = z.string().min(1).max(128).safeParse(formData.get("password"));
+  const invalid = {error:"Invalid email or password."};
+  try {
+    if (!await allowRequest("login-ip", await requestIp(), 30, 900)) return invalid;
+    if (!email.success || !password.success) return invalid;
+    if (!await allowRequest("login-email", email.data, 5, 900)) return invalid;
+    const [user] = await db.select().from(users).where(eq(users.email,email.data)).limit(1);
+    if (!user?.passwordHash || (user.role !== "admin" && user.role !== "staff")) return invalid;
+    if (!await verify(user.passwordHash,password.data)) return invalid;
+    await createSession(user.id);
+    return {success:true,role:user.role};
+  } catch { return invalid; }
 }
-
-// ─── 2. FORGOT PASSWORD ACTION ────────────────────────────
-export async function forgotPasswordAction(prevState: any, formData: FormData) {
-  const email = formData.get("email") as string;
-  if (!email) return { error: "Email is required." };
-
-  const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
-  
-  // Security: Always return success even if email doesn't exist
-  if (user) {
-    const token = randomUUID();
-    const expiresAt = new Date(Date.now() + 1000 * 60 * 60); // 1 hour
-
-    await db.insert(passwordResetTokens).values({
-      userId: user.id,
-      token,
-      expiresAt,
+export async function forgotPasswordAction(_prev: Result | null, formData: FormData): Promise<Result> {
+  const email = emailSchema.safeParse(formData.get("email"));
+  try {
+    if (!await allowRequest("forgot-ip", await requestIp(), 15, 3600)) return {success:true};
+    if (!email.success) return {error:"Enter a valid email."};
+    if (!await allowRequest("forgot-email", email.data, 3, 3600)) return {success:true};
+    const [user] = await db.select().from(users).where(eq(users.email,email.data)).limit(1);
+    const from = process.env.BOOKING_EMAIL_FROM;
+    const key = process.env.RESEND_API_KEY;
+    const base = process.env.NEXT_PUBLIC_APP_URL;
+    if (!user?.passwordHash || !["admin","staff"].includes(user.role) || !from || !key || !base) return {success:true};
+    const token = randomBytes(32).toString("hex");
+    const link = new URL("/reset-password",base);
+    link.searchParams.set("token",token);
+    const issued = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('dhk-password-reset'),hashtext(${user.id}))`);
+      const [existing] = await tx.select().from(passwordResetTokens).where(eq(passwordResetTokens.userId,user.id)).limit(1);
+      if (existing && existing.expiresAt.getTime() > Date.now()+59*60*1000) return false;
+      await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.userId,user.id));
+      await tx.insert(passwordResetTokens).values({userId:user.id,token:digest(token),expiresAt:new Date(Date.now()+3600000)});
+      return true;
     });
-
-    const resetLink = `${process.env.NEXT_PUBLIC_APP_URL}/reset-password?token=${token}`;
-
-    try {
-      await resend.emails.send({
-        from: "DHK Productions <onboarding@resend.dev>",
-        to: email, // In production, this will be the user's real email
-        subject: "Password Reset Request - DHK Productions",
-        html: `
-          <div style="font-family: Arial; padding: 20px; background: #0B0B0F; color: #fff; border-radius: 8px;">
-            <h2 style="color: #D4AF37;">Password Reset</h2>
-            <p>You requested to reset your password. Click the button below to set a new one.</p>
-            <a href="${resetLink}" style="background: #D4AF37; color: #000; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block; margin-top: 16px; font-weight: bold;">Reset Password</a>
-            <p style="margin-top: 20px; font-size: 12px; color: #9A9AAB;">This link expires in 1 hour. If you didn't request this, ignore this email.</p>
-          </div>
-        `,
-      });
-    } catch (e) {
-      console.error("Failed to send reset email:", e);
-      return { error: "Failed to send reset email." };
+    if (issued) {
+      const result = await new Resend(key).emails.send({from,to:user.email,subject:"DHK Productions - Password reset",text:`Reset your password using this link: ${link.toString()}\nExpires in one hour. Ignore if not requested.`});
+      if (result.error) console.error("Password reset delivery failed.");
     }
-  }
-
-  // Always return success for security (don't reveal if email exists)
-  return { success: true };
+  } catch { console.error("Password reset request failed."); }
+  return {success:true};
 }
-
-// ─── 3. RESET PASSWORD ACTION ─────────────────────────────
-export async function resetPasswordAction(prevState: any, formData: FormData) {
-  const token = formData.get("token") as string;
-  const password = formData.get("password") as string;
-
-  if (!token || !password) return { error: "Missing required data." };
-
-  const [resetToken] = await db.select().from(passwordResetTokens).where(eq(passwordResetTokens.token, token)).limit(1);
-  
-  if (!resetToken) return { error: "Invalid or expired token." };
-  if (Date.now() >= resetToken.expiresAt.getTime()) return { error: "Token has expired." };
-
-  const passwordHash = await hash(password);
-  
-  await db.update(users).set({ passwordHash }).where(eq(users.id, resetToken.userId));
-  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, resetToken.id));
-
-  return { success: true };
+export async function resetPasswordAction(_prev: Result | null, formData: FormData): Promise<Result> {
+  const parsed = z.object({token:z.string().regex(/^[a-f0-9]{64}$/),password:z.string().min(8).max(128)}).safeParse({token:formData.get("token"),password:formData.get("password")});
+  if (!parsed.success) return {error:"Invalid reset link or password (8–128 characters required)."};
+  try {
+    if (!await allowRequest("reset-ip", await requestIp(), 20, 900)) return {error:"Unable to reset password. Try again later."};
+    const token = digest(parsed.data.token);
+    const [candidate] = await db.select().from(passwordResetTokens).where(eq(passwordResetTokens.token,token)).limit(1);
+    if (!candidate || candidate.expiresAt.getTime() <= Date.now()) return {error:"Invalid or expired token."};
+    const passwordHash = await hash(parsed.data.password);
+    const ok = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('dhk-password-reset'),hashtext(${candidate.userId}))`);
+      const [record] = await tx.select().from(passwordResetTokens).where(eq(passwordResetTokens.token,token)).for("update").limit(1);
+      if (!record || record.expiresAt.getTime() <= Date.now()) return false;
+      const [user] = await tx.select().from(users).where(eq(users.id,record.userId)).limit(1);
+      if (!user?.passwordHash || !["admin","staff"].includes(user.role)) return false;
+      await tx.update(users).set({passwordHash}).where(eq(users.id,user.id));
+      await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.userId,user.id));
+      await tx.delete(sessions).where(eq(sessions.userId,user.id));
+      return true;
+    });
+    return ok ? {success:true} : {error:"Invalid or expired token."};
+  } catch { return {error:"Unable to reset password."}; }
 }

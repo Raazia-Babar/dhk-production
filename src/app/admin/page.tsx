@@ -11,14 +11,12 @@ import {
 } from "recharts";
 
 export default function AdminDashboard() {
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<Awaited<ReturnType<typeof getReportsDataAction>> | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const load = async () => {
-      const res = await getReportsDataAction();
-      setData(res);
-      setLoading(false);
+      try { setData(await getReportsDataAction()); } catch { setData(null); } finally { setLoading(false); }
     };
     load();
   }, []);
@@ -27,18 +25,11 @@ export default function AdminDashboard() {
     return <DashboardLayout role="admin"><div className="flex justify-center py-20"><Loader2 className="animate-spin text-studio-gold" size={32} /></div></DashboardLayout>;
   }
 
+  if (!data) return <DashboardLayout role="admin"><p role="alert" className="text-red-400">Unable to load reports. Refresh to retry.</p></DashboardLayout>;
+
   const { stats, bookings } = data;
 
-  // Chart ke liye demo data (baad mein isko real bookings se calculate kar sakte hain)
-  const chartData = [
-    { name: "Jan", revenue: 1200 },
-    { name: "Feb", revenue: 2100 },
-    { name: "Mar", revenue: 800 },
-    { name: "Apr", revenue: 3000 },
-    { name: "May", revenue: 4500 },
-    { name: "Jun", revenue: 5200 },
-    { name: "Jul", revenue: 3800 },
-  ];
+  const chartData = data.chartData;
 
   return (
     <DashboardLayout role="admin">
@@ -52,9 +43,9 @@ export default function AdminDashboard() {
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           {[
             { title: "Total Bookings", val: stats.totalBookings.toString(), sub: "All time", icon: CalendarCheck },
-            { title: "Total Revenue", val: `$${(stats.totalRevenue / 100).toFixed(0)}`, sub: "Deposits collected", icon: DollarSign },
-            { title: "Confirmed", val: stats.confirmedBookings.toString(), sub: "Ready to go", icon: TrendingUp },
-            { title: "Active Customers", val: new Set(bookings.map((b: any) => b.customer.id)).size.toString(), sub: "Unique clients", icon: Users },
+            { title: "Net Recorded Deposits", val: `$${(stats.totalRevenue / 100).toFixed(0)}`, sub: "Excludes refunded records", icon: DollarSign },
+            { title: "Confirmed", val: stats.confirmedBookings.toString(), sub: "Confirmed only", icon: TrendingUp },
+            { title: "Unique Customers", val: new Set(bookings.map((b) => b.customer.id)).size.toString(), sub: "Unique clients", icon: Users },
           ].map((stat, i) => (
             <motion.div
               key={i}
@@ -82,7 +73,7 @@ export default function AdminDashboard() {
           {/* Recharts Line Chart */}
           <Card className="bg-studio-dark border-border lg:col-span-4">
             <CardHeader>
-              <CardTitle className="text-white">Revenue Overview</CardTitle>
+              <CardTitle className="text-white">Retained Deposits by Payment Record Month</CardTitle>
             </CardHeader>
             <CardContent className="h-[320px] w-full pt-4">
               <ResponsiveContainer width="100%" height="100%">
@@ -127,7 +118,7 @@ export default function AdminDashboard() {
               <CardTitle className="text-white">Recent Bookings</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              {bookings.slice(0, 5).map((b: any, i: number) => (
+              {bookings.slice(0, 5).map((b, i: number) => (
                 <motion.div 
                   initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.2 + (i * 0.1) }}
                   key={b.booking.id} 
@@ -141,7 +132,7 @@ export default function AdminDashboard() {
                     <p className="text-xs text-muted-foreground truncate">{b.service.title}</p>
                   </div>
                   <div className="text-right shrink-0">
-                    <p className="text-sm font-medium text-white">{new Date(b.booking.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</p>
+                    <p className="text-sm font-medium text-white">{new Date(b.booking.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}</p>
                     <span className={`text-[10px] uppercase tracking-wider font-bold px-2 py-1 rounded-full ${
                       b.booking.status === "confirmed" ? "bg-green-500/10 text-green-500" : "bg-yellow-500/10 text-yellow-500"
                     }`}>

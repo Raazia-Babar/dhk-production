@@ -7,11 +7,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Loader2, Save, Plus, Trash2, Tag } from "lucide-react";
-import { getSettingsAction, updateSettingAction } from "@/server/actions/settings";
+import { getSettingsAction, updateSettingsAction } from "@/server/actions/settings";
 import { getPromosAction, createPromoAction, deletePromoAction } from "@/server/actions/promo";
 import { motion, AnimatePresence } from "framer-motion";
 
 export default function AdminSettingsPage() {
+  const [loadError, setLoadError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isPending, startTransition] = useTransition();
   const [savedMsg, setSavedMsg] = useState("");
@@ -51,11 +52,12 @@ export default function AdminSettingsPage() {
     setLoading(false);
   };
 
-  useEffect(() => { loadData(); }, []);
+  useEffect(() => { void loadData().catch(() => { setLoading(false); setLoadError(true); }); }, []);
 
   const handleSaveSettings = () => {
     startTransition(async () => {
-      await Promise.all(Object.entries(formData).map(([key, value]) => updateSettingAction(key, value)));
+      const result = await updateSettingsAction({studio_name:formData.studio_name,studio_email:formData.studio_email,studio_phone:formData.studio_phone});
+      if (!result.success) { window.alert(result.error || "Unable to save settings."); return; }
       setSavedMsg("Settings saved!");
       setTimeout(() => setSavedMsg(""), 3000);
     });
@@ -67,7 +69,8 @@ export default function AdminSettingsPage() {
     const fd = new FormData();
     fd.append("code", newPromoCode);
     fd.append("discount", newPromoDiscount);
-    await createPromoAction(fd);
+    const result = await createPromoAction(fd);
+    if (!result.success) { window.alert(result.error || "Unable to create promo."); setPromoLoading(false); return; }
     setNewPromoCode("");
     setNewPromoDiscount("10");
     await loadData();
@@ -76,10 +79,12 @@ export default function AdminSettingsPage() {
 
   const handleDeletePromo = async (id: string) => {
     if (!confirm("Delete this promo code?")) return;
-    await deletePromoAction(id);
+    const result = await deletePromoAction(id);
+    if (!result.success) { window.alert(result.error || "Unable to delete promo."); return; }
     await loadData();
   };
 
+  if (loadError) return <DashboardLayout role="admin"><p role="alert" className="text-red-400">Unable to load settings. Refresh to retry.</p></DashboardLayout>;
   if (loading) return <DashboardLayout role="admin"><div className="flex justify-center py-20"><Loader2 className="animate-spin text-studio-gold" /></div></DashboardLayout>;
 
   return (
@@ -88,7 +93,7 @@ export default function AdminSettingsPage() {
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div>
             <h1 className="font-heading text-2xl md:text-3xl font-bold text-white">Business Settings</h1>
-            <p className="text-muted-foreground mt-1 text-sm">Configure studio hours, policies, and promotions.</p>
+            <p className="text-muted-foreground mt-1 text-sm">Manage stored studio information and promotions. Booking policies are read-only until confirmed.</p>
           </div>
           <Button onClick={handleSaveSettings} disabled={isPending} className="w-full md:w-auto">
             {isPending ? <Loader2 className="animate-spin mr-2" size={16} /> : <Save size={16} className="mr-2" />}
@@ -122,30 +127,30 @@ export default function AdminSettingsPage() {
 
           {/* Operating Hours */}
           <Card className="bg-studio-dark border-border">
-            <CardHeader><CardTitle className="text-white text-lg">Operating Hours & Policy</CardTitle></CardHeader>
+            <CardHeader><CardTitle className="text-white text-lg">Operating Hours & Policy</CardTitle><p className="text-xs text-muted-foreground">Current booking configuration (read-only).</p></CardHeader>
             <CardContent className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label>Opening Hour (24h)</Label>
-                  <Input type="time" value={formData.opening_hour} onChange={e => setFormData({...formData, opening_hour: e.target.value})} className="bg-studio-black border-border" />
+                  <Input type="time" value={formData.opening_hour} readOnly disabled className="bg-studio-black border-border" />
                 </div>
                 <div className="space-y-2">
                   <Label>Closing Hour (24h)</Label>
-                  <Input type="time" value={formData.closing_hour} onChange={e => setFormData({...formData, closing_hour: e.target.value})} className="bg-studio-black border-border" />
+                  <Input type="time" value={formData.closing_hour} readOnly disabled className="bg-studio-black border-border" />
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="space-y-2">
                   <Label>Slot Duration (Min)</Label>
-                  <Input type="number" value={formData.slot_duration} onChange={e => setFormData({...formData, slot_duration: e.target.value})} className="bg-studio-black border-border" />
+                  <Input type="number" value={formData.slot_duration} readOnly disabled className="bg-studio-black border-border" />
                 </div>
                 <div className="space-y-2">
                   <Label>Deposit Percentage (%)</Label>
-                  <Input type="number" value={formData.deposit_percent} onChange={e => setFormData({...formData, deposit_percent: e.target.value})} className="bg-studio-black border-border" />
+                  <Input type="number" value={formData.deposit_percent} readOnly disabled className="bg-studio-black border-border" />
                 </div>
                 <div className="space-y-2">
                   <Label>Cancellation (Hours)</Label>
-                  <Input type="number" value={formData.cancel_policy_hours} onChange={e => setFormData({...formData, cancel_policy_hours: e.target.value})} className="bg-studio-black border-border" />
+                  <Input type="number" value={formData.cancel_policy_hours} readOnly disabled className="bg-studio-black border-border" />
                 </div>
               </div>
             </CardContent>

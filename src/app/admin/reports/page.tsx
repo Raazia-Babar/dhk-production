@@ -8,14 +8,12 @@ import { Loader2, Download, DollarSign, CalendarCheck, TrendingUp } from "lucide
 import { getReportsDataAction } from "@/server/actions/reports";
 
 export default function AdminReportsPage() {
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<Awaited<ReturnType<typeof getReportsDataAction>> | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const load = async () => {
-      const res = await getReportsDataAction();
-      setData(res);
-      setLoading(false);
+      try { setData(await getReportsDataAction()); } catch { setData(null); } finally { setLoading(false); }
     };
     load();
   }, []);
@@ -23,27 +21,31 @@ export default function AdminReportsPage() {
   const exportCSV = () => {
     if (!data?.bookings) return;
     
-    const headers = ["Reference", "Customer", "Service", "Date", "Status", "Total Price", "Deposit Paid"];
-    const rows = data.bookings.map((b: any) => [
+    const headers = ["Reference", "Customer", "Service", "Date", "Status", "Total Price", "Net Recorded Deposit", "Refunded", "Outstanding"];
+    const rows = data.bookings.map((b) => [
       b.booking.referenceCode,
       `${b.customer.firstName} ${b.customer.lastName}`,
       b.service.title,
-      new Date(b.booking.date).toLocaleDateString(),
+      new Date(b.booking.date).toLocaleDateString("en-US", {timeZone:"UTC"}),
       b.booking.status,
       (b.booking.totalPrice / 100).toFixed(2),
-      (b.booking.depositPaid / 100).toFixed(2)
+      (b.netPaid / 100).toFixed(2), (b.refunded / 100).toFixed(2), (b.outstanding / 100).toFixed(2)
     ]);
 
-    const csvContent = [headers, ...rows].map(e => e.join(",")).join("\n");
+    const escapeCell = (value: string) => { const safe = /^[\s]*[=+@-]|^[\t\r\n]/.test(value) ? "'" + value : value; return '"' + safe.replace(/"/g, '""') + '"'; };
+    const csvContent = [headers, ...rows].map(e => e.map(escapeCell).join(",")).join("\r\n");
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
     link.setAttribute("download", `dhk-report-${new Date().toISOString().split("T")[0]}.csv`);
     link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   if (loading) return <DashboardLayout role="admin"><div className="flex justify-center py-20"><Loader2 className="animate-spin text-studio-gold" size={32} /></div></DashboardLayout>;
+
+  if (!data) return <DashboardLayout role="admin"><p role="alert" className="text-red-400">Unable to load reports. Refresh to retry.</p></DashboardLayout>;
 
   return (
     <DashboardLayout role="admin">
@@ -64,7 +66,7 @@ export default function AdminReportsPage() {
             <CardContent className="p-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm text-muted-foreground">Total Revenue (Deposits)</p>
+                  <p className="text-sm text-muted-foreground">Net Recorded Deposits</p>
                   <h3 className="text-2xl font-bold text-white mt-1">${(data.stats.totalRevenue / 100).toFixed(2)}</h3>
                 </div>
                 <div className="bg-studio-panel p-3 rounded-full text-studio-gold"><DollarSign /></div>
@@ -97,9 +99,9 @@ export default function AdminReportsPage() {
           </Card>
         </div>
 
-        {/* Recent Transactions Table */}
+        {/* Recent Bookings Table */}
         <Card className="bg-studio-dark border-border">
-          <CardHeader><CardTitle className="text-white text-lg">Recent Transactions</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-white text-lg">Recent Bookings</CardTitle></CardHeader>
           <CardContent className="p-0">
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -113,13 +115,13 @@ export default function AdminReportsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.bookings.slice(0, 10).map((b: any) => (
+                  {data.bookings.slice(0, 10).map((b) => (
                     <tr key={b.booking.id} className="border-b border-border last:border-0 hover:bg-studio-black/30">
-                      <td className="p-4 text-gray-300 whitespace-nowrap">{new Date(b.booking.date).toLocaleDateString()}</td>
+                      <td className="p-4 text-gray-300 whitespace-nowrap">{new Date(b.booking.date).toLocaleDateString("en-US", {timeZone:"UTC"})}</td>
                       <td className="p-4 font-mono text-studio-gold text-xs">{b.booking.referenceCode}</td>
                       <td className="p-4 text-white">{b.customer.firstName} {b.customer.lastName}</td>
                       <td className="p-4 text-gray-300">{b.service.title}</td>
-                      <td className="p-4 text-right text-green-500 font-medium">${(b.booking.depositPaid / 100).toFixed(2)}</td>
+                      <td className="p-4 text-right text-green-500 font-medium">${(b.netPaid / 100).toFixed(2)}</td>
                     </tr>
                   ))}
                 </tbody>

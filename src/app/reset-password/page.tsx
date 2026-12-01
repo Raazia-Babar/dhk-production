@@ -37,6 +37,7 @@ function ResetPasswordForm() {
             </div>
           )}
 
+          {state?.success && <p role="status" className="text-green-400 mb-4">Password updated. <a href="/login" className="underline">Sign in</a></p>}
           <form action={formAction} className="space-y-4">
             <input type="hidden" name="token" value={token} />
             
@@ -47,7 +48,7 @@ function ResetPasswordForm() {
                   name="password" 
                   type={showPassword ? "text" : "password"} 
                   required 
-                  minLength={6} 
+                  minLength={8} 
                   className="bg-studio-black border-border pr-10" 
                 />
                 <button

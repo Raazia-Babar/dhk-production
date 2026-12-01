@@ -1,15 +1,14 @@
-"use client";
+"use client"; // 🔥 Yeh sab se zaroori hai
 
-import { useActionState, useState } from "react";
+import { useState, useEffect, useActionState } from "react";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
-import { loginAction } from "@/server/actions/auth";
+import Link from "next/link";
+import { loginAction } from "@/server/actions/auth"; // Check karein yeh path sahi ho
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { AlertCircle, Loader2, Eye, EyeOff, LockKeyhole } from "lucide-react";
-import Link from "next/link";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -54,7 +53,7 @@ export default function LoginPage() {
             <div className="space-y-2">
               <div className="flex justify-between items-center">
                 <Label>Password</Label>
-                <Link href="/forgot-password" className="text-xs text-studio-gold hover:underline">
+                <Link href="/forget-password" className="text-xs text-studio-gold hover:underline">
                   Forgot password?
                 </Link>
               </div>
