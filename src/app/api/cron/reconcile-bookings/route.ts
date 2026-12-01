@@ -4,8 +4,6 @@ import { revalidatePath } from "next/cache";
 import { stripe } from "@/lib/stripe";
 import { reconcileStripeRefund } from "@/lib/refund-reconciliation";
 import { z } from "zod";
-
-export const runtime = "nodejs";
 export const maxDuration = 60;
 
 export async function GET(request: Request) {
