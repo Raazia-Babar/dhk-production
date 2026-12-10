@@ -25,8 +25,8 @@ const mappingSchema = z.object({
 
   hourlyRate: z.number()
     .int()
-    .min(1)
-    .max(100000000),
+    .min(2000)
+    .max(5000),
 
   isActive: z.boolean(),
 });
@@ -121,7 +121,7 @@ export async function getEngineerServicesAction(
 
             hourlyRate:
               mapping?.hourlyRate ??
-              service.price,
+              3000,
 
             isActive:
               mapping?.isActive === true,

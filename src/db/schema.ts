@@ -54,6 +54,9 @@ export const users = pgTable("users", {
   passwordHash: text("password_hash"),
   imageUrl: text("image_url"),
   bio: text("bio"),
+  staffCategory: text("staff_category"),
+  specialization: text("specialization"),
+  portfolioLinks: jsonb("portfolio_links").$type<string[]>().default([]),
 
   createdAt: timestamp("created_at")
     .defaultNow()
@@ -173,6 +176,10 @@ export const bookings = pgTable("bookings", {
 
   // Hourly rate at the time of booking
   hourlyRate: integer("hourly_rate"),
+  studioShare: integer("studio_share"),
+  engineerShare: integer("engineer_share"),
+  addOnShare: integer("add_on_share"),
+  pricingEngineerId: uuid("pricing_engineer_id"),
 
   // Additional customer information
   guestCount: integer("guest_count").default(1),
@@ -386,3 +393,18 @@ export const requestRateLimits = pgTable("request_rate_limits", {
   count: integer("count").notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
+
+export const engineerReviews = pgTable("engineer_reviews", {
+  bookingId: uuid("booking_id").primaryKey().references(() => bookings.id),
+  engineerId: uuid("engineer_id").notNull().references(() => users.id),
+  rating: integer("rating").notNull(),
+  comment: text("comment").notNull(),
+  status: text("status").notNull().default("pending"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const staffTimeOff = pgTable("staff_time_off", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  staffId: uuid("staff_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  day: text("day").notNull(),
+}, (t) => [unique("staff_time_off_day_unique").on(t.staffId, t.day)]);

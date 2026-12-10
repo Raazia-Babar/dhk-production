@@ -270,6 +270,30 @@ export default function BookingClient({
     (item) => item.id === selectedEngineer
   );
 
+  // ─── AVAILABILITY REQUEST KEY ────────────────
+
+  const requestKey = JSON.stringify([
+    selectedService,
+    engineerPreference,
+    selectedEngineer,
+    durationMinutes,
+    selectedDate,
+    refreshAvailability,
+  ]);
+
+  const hasCurrentAvailability =
+    availabilityKey === requestKey;
+
+  const visibleSlots =
+    hasCurrentAvailability ? slots : [];
+
+  const selectedSlot =
+    visibleSlots.find(
+      (slot) =>
+        slot.time === selectedTime &&
+        slot.available
+    );
+
   const getHourlyRate = (
     selected: Service
   ) =>
@@ -277,7 +301,8 @@ export default function BookingClient({
       selected,
       dbEngineerServices,
       engineerPreference,
-      selectedEngineer
+      selectedEngineer,
+      engineerPreference === "no_preference" && selected.id === selectedService ? selectedSlot?.availableEngineerIds : undefined
     ) ?? 0;
 
   // ─── PRICING ─────────────────────────────────
@@ -322,30 +347,6 @@ export default function BookingClient({
   );
 
   const balance = totalPrice - deposit;
-
-  // ─── AVAILABILITY REQUEST KEY ────────────────
-
-  const requestKey = JSON.stringify([
-    selectedService,
-    engineerPreference,
-    selectedEngineer,
-    durationMinutes,
-    selectedDate,
-    refreshAvailability,
-  ]);
-
-  const hasCurrentAvailability =
-    availabilityKey === requestKey;
-
-  const visibleSlots =
-    hasCurrentAvailability ? slots : [];
-
-  const selectedSlot =
-    visibleSlots.find(
-      (slot) =>
-        slot.time === selectedTime &&
-        slot.available
-    );
 
   // ─── LOAD REAL AVAILABILITY ──────────────────
 
@@ -637,6 +638,8 @@ export default function BookingClient({
 
     const payload = {
       serviceId: selectedService,
+      expectedTotalPrice: totalPrice,
+      expectedHourlyRate: hourlyRate,
 
       engineerPreference,
 
@@ -896,7 +899,7 @@ export default function BookingClient({
                                 </div>
 
                                 <p className="text-studio-gold font-bold mt-2">
-                                  {formatPrice(
+                                  {engineerPreference === "no_preference" && !selectedSlot ? "From " : ""}{formatPrice(
                                     getHourlyRate(item)
                                   )}
                                   /hr
@@ -1119,6 +1122,9 @@ export default function BookingClient({
                                         to {slot.endTime}
                                       </p>
 
+                                      {slot.available && service && engineerPreference === "no_preference" && (
+                                        <p className="text-xs text-studio-gold">{formatPrice(getBookingHourlyRate(service, dbEngineerServices, engineerPreference, null, slot.availableEngineerIds) ?? 0)}/hr</p>
+                                      )}
                                       {!slot.available && (
                                         <p className="text-[10px] mt-1 text-red-400">
                                           Unavailable
@@ -1693,7 +1699,7 @@ export default function BookingClient({
                   <div className="flex justify-between">
 
                     <span className="text-muted-foreground">
-                      Hourly Rate
+                      {engineerPreference === "no_preference" && !selectedSlot ? "Estimated hourly rate (from)" : "Hourly rate (studio included)"}
                     </span>
 
                     <span className="text-white">

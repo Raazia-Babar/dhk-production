@@ -1,4 +1,5 @@
 
+import { connection } from "next/server";
 import { Suspense } from "react";
 import { db } from "@/db";
 import {
@@ -7,18 +8,21 @@ import {
   users,
   engineerServices,
 } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { Loader2 } from "lucide-react";
+import { getNextAvailableSessionsAction } from "@/server/actions/availability";
 import BookingClient from "./booking-client";
 
 // ─── BOOKING DATA ──────────────────────────────
 
 async function BookingContent() {
+   await connection();
   const [
     allServices,
     allAddOns,
     allEngineers,
     allEngineerServices,
+    nextSessions,
   ] = await Promise.all([
     db
       .select()
@@ -37,6 +41,9 @@ async function BookingContent() {
         lastName: users.lastName,
         imageUrl: users.imageUrl,
         bio: users.bio,
+        staffCategory: users.staffCategory,
+        specialization: users.specialization,
+        portfolioLinks: users.portfolioLinks,
       })
       .from(users)
       .where(eq(users.role, "staff")),
@@ -49,15 +56,17 @@ async function BookingContent() {
         hourlyRate: engineerServices.hourlyRate,
       })
       .from(engineerServices)
-      .where(eq(engineerServices.isActive, true)),
+      .innerJoin(services, eq(services.id, engineerServices.serviceId))
+      .where(and(eq(engineerServices.isActive, true), eq(services.isActive, true))),
+    getNextAvailableSessionsAction(),
   ]);
 
   return (
     <BookingClient
       dbServices={allServices}
       dbAddOns={allAddOns}
-      dbEngineers={allEngineers}
-      dbEngineerServices={allEngineerServices}
+      dbEngineers={allEngineers.map(e => ({ ...e, nextAvailable: nextSessions === null ? undefined : nextSessions[e.id] ?? null }))}
+      dbEngineerServices={allEngineerServices.filter(m => allEngineers.some(e => e.id === m.engineerId) && m.hourlyRate >= 2000 && m.hourlyRate <= 5000)}
     />
   );
 }

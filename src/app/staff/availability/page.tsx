@@ -1,5 +1,6 @@
 "use client";
 
+import TimeOffManager from "@/components/staff/time-off-manager";
 import { useState, useEffect, useTransition } from "react";
 import { DashboardLayout } from "@/components/shared/dashboard-layout";
 import { Card, CardContent } from "@/components/ui/card";
@@ -140,6 +141,7 @@ export default function StaffAvailabilityPage() {
             </Card>
           ))}
         </div>
+        <TimeOffManager />
       </div>
     </DashboardLayout>
   );

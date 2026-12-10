@@ -44,7 +44,7 @@ export async function GET(req: Request) {
       // Email
       try {
         await resend.emails.send({
-          from: "DHK Productions <onboarding@resend.dev>",
+          from: process.env.BOOKING_EMAIL_FROM!,
           to: b.customer.email, // Testing ke liye yahan apna email daal sakte hain
           subject: `Reminder: Your session at DHK is tomorrow!`,
           html: `

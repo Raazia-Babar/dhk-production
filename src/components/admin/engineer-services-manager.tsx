@@ -136,14 +136,14 @@ export default function EngineerServicesManager({
     if (
       !row.rateInput.trim() ||
       !Number.isFinite(rate) ||
-      rate <= 0 ||
-      rate > 1000000 ||
+      rate < 20 ||
+      rate > 50 ||
       !/^\d+(\.\d{1,2})?$/.test(
         row.rateInput.trim()
       )
     ) {
       setError(
-        "Enter a valid hourly rate with up to two decimal places."
+        "Enter an engineer rate of $20–$50 with up to two decimal places."
       );
 
       return;
@@ -336,14 +336,14 @@ export default function EngineerServicesManager({
                     <Label
                       htmlFor={`rate-${row.serviceId}`}
                     >
-                      Hourly Rate (USD)
+                      Engineer Fee (USD/hour; studio adds $30)
                     </Label>
 
                     <Input
                       id={`rate-${row.serviceId}`}
                       type="number"
-                      min="0.01"
-                      max="1000000"
+                      min="20"
+                      max="50"
                       step="0.01"
                       value={row.rateInput}
                       disabled={!!saving}

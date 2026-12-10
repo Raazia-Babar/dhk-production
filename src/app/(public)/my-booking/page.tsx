@@ -7,6 +7,7 @@ import {
 } from "react";
 
 import Link from "next/link";
+import { ReviewForm } from "@/components/shared/engineer-reviews";
 import BookingVerification from "@/components/booking/booking-verification";
 import { requestBookingVerificationAction, revokeBookingAccessAction } from "@/server/actions/booking-verification";
 
@@ -1315,6 +1316,8 @@ export default function MyBookingPage() {
                       This session has been completed.
                     </p>
                   )}
+
+                  {bookingData.booking.status === "completed" && bookingData.engineer && <ReviewForm key={bookingData.booking.id} bookingId={bookingData.booking.id}/>}
 
                   {canManage && (
                     <>

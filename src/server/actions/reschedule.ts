@@ -3,6 +3,7 @@
 import { db } from "@/db";
 
 import {
+  staffTimeOff,
   bookings,
   services,
   engineerServices,
@@ -696,8 +697,10 @@ export async function rescheduleBookingAction(
               )
             );
 
+          const daysOff = await tx.select({ staffId: staffTimeOff.staffId }).from(staffTimeOff).where(eq(staffTimeOff.day, requestedDate));
+          const offIds = new Set(daysOff.map(row => row.staffId));
           const availableEngineerIds =
-            eligibleEngineerIds.filter(
+            eligibleEngineerIds.filter(id => !offIds.has(id)).filter(
               (engineerId) =>
                 schedules.some((schedule) => {
                   if (

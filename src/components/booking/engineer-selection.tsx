@@ -1,7 +1,12 @@
 
+
 "use client";
 
 import { UserRound, Users, Check } from "lucide-react";
+import { useState } from "react";
+import { EngineerReviews } from "@/components/shared/engineer-reviews";
+import NextAvailable from "@/components/shared/next-available";
+import PortfolioSamples from "@/components/shared/portfolio-samples";
 import { cn } from "@/lib/utils";
 
 export type Engineer = {
@@ -10,6 +15,10 @@ export type Engineer = {
   lastName: string;
   imageUrl: string | null;
   bio: string | null;
+  staffCategory?: string | null;
+  specialization?: string | null;
+  nextAvailable?: string | null;
+  portfolioLinks?: string[] | null;
 };
 
 export type EngineerService = {
@@ -42,6 +51,7 @@ export default function EngineerSelection({
   preference,
   onSelect,
 }: Props) {
+  const [category,setCategory] = useState("all");
   const cardClass = (selected: boolean) =>
     cn(
       "relative w-full rounded-xl border p-5 text-left",
@@ -64,13 +74,16 @@ export default function EngineerSelection({
         </p>
       </div>
 
+      <div className="flex flex-wrap gap-2">{[["all","All Staff"],["music","Music Engineers"],["podcast","Podcast Producers"]].map(([value,label])=><button type="button" key={value} onClick={()=>setCategory(value)} aria-pressed={category===value} className={cn("border rounded px-4 py-2",category===value&&"border-studio-gold text-studio-gold")}>{label}</button>)}</div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        {engineers.map((engineer) => {
+        {engineers.filter(e=>category==="all"||e.staffCategory===category).map((engineer) => {
           const rates = engineerServices
             .filter(
               (item) => item.engineerId === engineer.id
             )
-            .map((item) => item.hourlyRate);
+            .map((item) => item.hourlyRate)
+            .filter(rate => rate >= 2000 && rate <= 5000)
+            .map(rate => rate + 3000);
 
           const startingRate =
             rates.length > 0 ? Math.min(...rates) : null;
@@ -80,9 +93,8 @@ export default function EngineerSelection({
             selectedEngineer === engineer.id;
 
           return (
-            <button
+            <div key={engineer.id} className="space-y-2"><button
               type="button"
-              key={engineer.id}
               disabled={rates.length === 0}
               onClick={() =>
                 onSelect("specific", engineer.id)
@@ -119,11 +131,12 @@ export default function EngineerSelection({
                   </h3>
 
                   <p className="text-sm text-gray-400">
-                    Studio Engineer
+                    {engineer.staffCategory === "podcast" ? "Podcast Producer" : engineer.staffCategory === "music" ? "Music Engineer" : "Studio Staff"}
                   </p>
                 </div>
               </div>
 
+              {engineer.specialization && <p className="text-sm text-studio-gold mb-2">{engineer.specialization}</p>}
               {engineer.bio && (
                 <p className="mb-4 line-clamp-3 text-sm text-gray-400">
                   {engineer.bio}
@@ -135,7 +148,8 @@ export default function EngineerSelection({
                   ? `From $${(startingRate / 100).toFixed(2)}/hr`
                   : "Currently unavailable"}
               </p>
-            </button>
+              {startingRate !== null && <NextAvailable value={engineer.nextAvailable}/>}
+            </button><details className="border border-white/10 rounded p-3"><summary className="cursor-pointer text-studio-gold">View portfolio</summary><p className="whitespace-pre-wrap text-sm mt-2">{engineer.bio || "No biography yet."}</p><PortfolioSamples links={engineer.portfolioLinks}/><EngineerReviews engineerId={engineer.id}/></details></div>
           );
         })}
 

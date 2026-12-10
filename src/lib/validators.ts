@@ -113,6 +113,8 @@ export const bookingAvailabilitySchema =
 export const createBookingSchema =
   bookingSelectionSchema
     .extend({
+      expectedTotalPrice: z.number().int().min(0).max(2147483647),
+      expectedHourlyRate: z.number().int().min(1).max(2147483647),
       // Session time
 
       timeSlot: z

@@ -21,7 +21,7 @@ export default function AdminReportsPage() {
   const exportCSV = () => {
     if (!data?.bookings) return;
     
-    const headers = ["Reference", "Customer", "Service", "Date", "Status", "Total Price", "Net Recorded Deposit", "Refunded", "Outstanding"];
+    const headers = ["Reference", "Customer", "Service", "Date", "Status", "Total Price", "Net Recorded Deposit", "Refunded", "Outstanding", "Quoted Studio Share", "Quoted Engineer Share", "Quoted Add-ons", "Original Engineer ID", "Current Engineer ID"];
     const rows = data.bookings.map((b) => [
       b.booking.referenceCode,
       `${b.customer.firstName} ${b.customer.lastName}`,
@@ -29,7 +29,9 @@ export default function AdminReportsPage() {
       new Date(b.booking.date).toLocaleDateString("en-US", {timeZone:"UTC"}),
       b.booking.status,
       (b.booking.totalPrice / 100).toFixed(2),
-      (b.netPaid / 100).toFixed(2), (b.refunded / 100).toFixed(2), (b.outstanding / 100).toFixed(2)
+      (b.netPaid / 100).toFixed(2), (b.refunded / 100).toFixed(2), (b.outstanding / 100).toFixed(2),
+      ...[b.booking.studioShare,b.booking.engineerShare,b.booking.addOnShare].map(v=>v===null?"":(v/100).toFixed(2)),
+      b.booking.pricingEngineerId??"", b.booking.engineerId??""
     ]);
 
     const escapeCell = (value: string) => { const safe = /^[\s]*[=+@-]|^[\t\r\n]/.test(value) ? "'" + value : value; return '"' + safe.replace(/"/g, '""') + '"'; };
@@ -99,6 +101,16 @@ export default function AdminReportsPage() {
           </Card>
         </div>
 
+        <Card className="bg-studio-dark border-border">
+          <CardHeader><CardTitle>Quoted revenue allocation</CardTitle></CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-sm text-muted-foreground">Confirmed and completed bookings only. These are contracted amounts after proportional discounts, not collected cash or staff payouts.</p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {[["Studio share",data.split.studio],["Engineer share",data.split.engineer],["Add-ons",data.split.addons]].map(([label,value])=><div key={label} className="rounded border p-4"><p className="text-muted-foreground">{label}</p><p className="text-xl font-bold text-studio-gold">${(Number(value)/100).toFixed(2)}</p></div>)}
+            </div>
+            <p className="text-sm">Historical or unallocated bookings: {data.split.unallocated}. Reassigned bookings requiring allocation review: {data.split.reassigned}.</p>
+          </CardContent>
+        </Card>
         {/* Recent Bookings Table */}
         <Card className="bg-studio-dark border-border">
           <CardHeader><CardTitle className="text-white text-lg">Recent Bookings</CardTitle></CardHeader>

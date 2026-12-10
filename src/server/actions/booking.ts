@@ -3,6 +3,7 @@
 import { db } from "@/db";
 
 import {
+  staffTimeOff,
   bookings,
   users,
   services,
@@ -15,7 +16,7 @@ import {
 
 import { createBookingSchema } from "@/lib/validators";
 import { generateBookingReference } from "@/lib/utils";
-import { isRoomOnlyService } from "@/lib/booking-services";
+import { isRoomOnlyService, STUDIO_FEE, validEngineerRate, choosePricedEngineer } from "@/lib/booking-services";
 
 import {
   getBookingAvailabilityAction,
@@ -211,19 +212,19 @@ export async function createBookingAction(
 
       assignedEngineerId = engineerId;
 
-      hourlyRate = mapping.hourlyRate;
+      hourlyRate = validEngineerRate(mapping.hourlyRate) ? STUDIO_FEE + mapping.hourlyRate : 0;
     }
 
     // No Preference:
     // Assign an eligible available engineer.
-    // Customer pays the service's standard rate.
+    // Select the lowest valid rate among available engineers.
 
     if (
       engineerPreference === "no_preference"
     ) {
-      assignedEngineerId =
-        [...selectedSlot.availableEngineerIds]
-          .sort()[0] ?? null;
+      const mappings = await db.select().from(engineerServices).where(and(eq(engineerServices.serviceId, serviceId), eq(engineerServices.isActive, true)));
+      const mapping = choosePricedEngineer(mappings, serviceId, selectedSlot.availableEngineerIds);
+      assignedEngineerId = mapping?.engineerId ?? null;
 
       if (!assignedEngineerId) {
         return {
@@ -233,7 +234,7 @@ export async function createBookingAction(
         };
       }
 
-      hourlyRate = service.price;
+      hourlyRate = STUDIO_FEE + (mapping?.hourlyRate ?? 0);
     }
 
     // Own Engineer:
@@ -244,7 +245,7 @@ export async function createBookingAction(
     ) {
       assignedEngineerId = null;
 
-      hourlyRate = service.price;
+      hourlyRate = STUDIO_FEE;
     }
 
     if (
@@ -370,6 +371,10 @@ export async function createBookingAction(
     const remainingBalance =
       totalPrice - depositAmount;
 
+    if (parsed.data.expectedTotalPrice !== totalPrice || parsed.data.expectedHourlyRate !== hourlyRate) {
+      return { success: false, error: "Pricing has changed. Refresh the booking page and review the new price." };
+    }
+
     // Stripe minimum USD payment is $0.50.
 
     if (
@@ -401,6 +406,10 @@ export async function createBookingAction(
           `
         );
 
+        if (assignedEngineerId) {
+          const [off] = await tx.select({ id: staffTimeOff.id }).from(staffTimeOff).where(and(eq(staffTimeOff.staffId, assignedEngineerId), eq(staffTimeOff.day, date))).limit(1);
+          if (off) throw new Error("Engineer is no longer available. Please select another session.");
+        }
         // Recheck active bookings after acquiring
         // the transaction lock.
 
@@ -525,6 +534,15 @@ export async function createBookingAction(
           );
         }
 
+        // Allocate the discounted total proportionally, in integer cents.
+        // Add-ons are a separate bucket; these are quoted shares, not payouts.
+        const studioGross = Math.round(STUDIO_FEE * durationMinutes / 60);
+        const engineerGross = sessionPrice - studioGross;
+        const studioShare = Math.floor(totalPrice * (studioGross / subtotal));
+        const engineerShare = Math.floor(totalPrice * (engineerGross / subtotal));
+        const addOnShare = Math.floor(totalPrice * (addOnsTotal / subtotal));
+        const remainder = totalPrice - studioShare - engineerShare - addOnShare;
+
         // Save booking.
 
         const [createdBooking] = await tx
@@ -550,6 +568,10 @@ export async function createBookingAction(
             durationMinutes,
 
             hourlyRate,
+            studioShare: studioShare + remainder,
+            engineerShare,
+            addOnShare,
+            pricingEngineerId: assignedEngineerId,
 
             guestCount,
 

@@ -4,6 +4,7 @@
 import { db } from "@/db";
 
 import {
+  staffTimeOff,
   staffAvailability,
   bookings,
   services,
@@ -32,12 +33,13 @@ import { validateSession } from "@/lib/auth";
 import { authorizeBookingAccess } from "@/lib/booking-access";
 
 import {
+  BOOKING_DURATIONS,
   bookingAvailabilitySchema,
   type BookingAvailabilityInput,
 } from "@/lib/validators";
 
 import {
-  isRoomOnlyService,
+  isRoomOnlyService, validEngineerRate,
 } from "@/lib/booking-services";
 
 // ─── STUDIO CONFIGURATION ──────────────────────
@@ -466,6 +468,7 @@ async function calculateAvailability(
         .select({
           engineerId:
             engineerServices.engineerId,
+          hourlyRate: engineerServices.hourlyRate,
         })
         .from(engineerServices)
         .innerJoin(
@@ -491,7 +494,7 @@ async function calculateAvailability(
 
       eligibleEngineerIds = [
         ...new Set(
-          mappings.map(
+          mappings.filter(item => validEngineerRate(item.hourlyRate)).map(
             (item) => item.engineerId
           )
         ),
@@ -521,6 +524,8 @@ async function calculateAvailability(
 
     // ─── STAFF WORKING HOURS ───────────────────
 
+    const daysOff = await db.select({ staffId: staffTimeOff.staffId }).from(staffTimeOff).where(eq(staffTimeOff.day, date));
+    const offIds = new Set(daysOff.map(row => row.staffId));
     const staffSchedules =
       eligibleEngineerIds.length === 0
         ? []
@@ -681,6 +686,7 @@ async function calculateAvailability(
 
       const availableEngineerIds =
         eligibleEngineerIds.filter((id) => {
+          if (offIds.has(id)) return false;
           const withinWorkingHours =
             staffSchedules.some(
               (schedule) => {
@@ -1028,5 +1034,57 @@ export async function getRescheduleAvailabilityAction(
     return availabilityFailure(
       "Unable to load rescheduling availability."
     );
+  }
+}
+
+// Public preview: earliest minimum-duration session, within the next 30 days.
+// Read-only, batched queries; never exposes private booking or schedule data.
+export async function getNextAvailableSessionsAction(): Promise<Record<string, string | null> | null> {
+  try {
+    const now = new Date();
+    const today = formatInTimeZone(now, STUDIO_TIMEZONE, "yyyy-MM-dd");
+    const dates = Array.from({ length: 30 }, (_, i) => {
+      const day = new Date(`${today}T00:00:00Z`);
+      day.setUTCDate(day.getUTCDate() + i);
+      return day.toISOString().slice(0, 10);
+    });
+    const duration = Math.min(...BOOKING_DURATIONS);
+    const open = timeToMinutes(STUDIO_OPEN_TIME);
+    const close = timeToMinutes(STUDIO_CLOSE_TIME);
+    if (open < 0 || close <= open) return null;
+    const mappings = await db.select({ id: engineerServices.engineerId, rate: engineerServices.hourlyRate })
+      .from(engineerServices)
+      .innerJoin(users, eq(users.id, engineerServices.engineerId))
+      .innerJoin(services, eq(services.id, engineerServices.serviceId))
+      .where(and(eq(users.role, "staff"), eq(services.isActive, true), eq(engineerServices.isActive, true)));
+    const ids = [...new Set(mappings.filter(m => validEngineerRate(m.rate)).map(m => m.id))];
+    const result: Record<string, string | null> = Object.fromEntries(ids.map(id => [id, null]));
+    if (!ids.length) return result;
+    const [schedules, off, reservations] = await Promise.all([
+      db.select().from(staffAvailability).where(and(inArray(staffAvailability.staffId, ids), eq(staffAvailability.isAvailable, true))),
+      db.select({id: staffTimeOff.staffId, day: staffTimeOff.day}).from(staffTimeOff).where(and(inArray(staffTimeOff.staffId, ids), inArray(staffTimeOff.day, dates))),
+      db.select({day: sql<string>`(${bookings.date}::date)::text`, time: bookings.timeSlot, duration: bookings.durationMinutes}).from(bookings).where(and(sql`${bookings.date}::date BETWEEN ${dates[0]}::date AND ${dates[dates.length - 1]}::date`, inArray(bookings.status, ["pending", "confirmed", "completed"]))),
+    ]);
+    for (const date of dates) {
+      const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+      const busy = reservations.filter(r => r.day === date);
+      if (busy.some(r => r.duration === null || r.duration <= 0 || timeToMinutes(r.time) < 0)) continue;
+      for (let start = open; start + duration <= close; start += SLOT_INTERVAL_MINUTES) {
+        const end = start + duration;
+        const instant = getSessionDateTime(date, start);
+        if (!Number.isFinite(instant.getTime()) || instant <= now) continue;
+        if (busy.some(r => hasOverlap(start, end, timeToMinutes(r.time), timeToMinutes(r.time) + (r.duration ?? 0)))) continue;
+        for (const id of ids) {
+          if (result[id] || off.some(r => r.id === id && r.day === date)) continue;
+          if (!schedules.some(r => r.staffId === id && r.dayOfWeek === weekday && timeToMinutes(r.startTime) >= 0 && start >= timeToMinutes(r.startTime) && end <= timeToMinutes(r.endTime))) continue;
+          result[id] = `${formatInTimeZone(instant, STUDIO_TIMEZONE, "EEE, MMM d")} · ${minutesToTime(start)}`;
+        }
+        if (ids.every(id => result[id] !== null)) return result;
+      }
+    }
+    return result;
+  } catch (error) {
+    console.error("Next availability preview failed:", error);
+    return null;
   }
 }
